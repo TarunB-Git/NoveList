@@ -12,7 +12,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <title>novelist | Discover and rank novels</title>
   <link rel="icon" href="/favicon.svg?v=4" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=13">
+  <link rel="stylesheet" href="/styles.css?v=14">
   <script type="application/ld+json">
   {"@context":"https://schema.org","@type":"FAQPage","mainEntity":[
     {"@type":"Question","name":"How are novels ranked?","acceptedAnswer":{"@type":"Answer","text":"New saves receive a tentative tier based on ratings, direct placements, matching tags, and reading state. Rating, moving, or confirming a title updates future suggestions."}},
@@ -106,7 +106,7 @@
       <div id="demo-banner" class="demo-banner" hidden>Fictional demonstration catalogue</div>
       <div id="preview-banner" class="preview-banner" hidden><p id="preview-copy"></p><button id="preview-signin" class="text-button" type="button">Sign in for the full catalogue</button></div>
       <div id="results" class="book-collection discovery-books" aria-live="polite"><div class="skeleton-grid"><div></div><div></div><div></div></div></div>
-      <div class="pagination"><button id="load-more" class="outline-button" type="button" hidden>Load more</button><span id="catalogue-end" class="subtle"></span></div>
+      <div class="pagination"><button id="load-more" class="outline-button" type="button" hidden>Retry loading</button><span id="catalogue-paging-status" class="subtle" role="status"></span><span id="catalogue-end" class="subtle"></span></div>
       <div id="scroll-sentinel" aria-hidden="true"></div>
     </section>
 
@@ -301,6 +301,6 @@
     <div class="book-menu-body" id="book-menu-body" role="region" aria-label="Book actions" hidden></div>
   </aside>
   <script src="/bookshelf.js?v=10" defer></script>
-  <script src="/app.js?v=15" defer></script>
+  <script src="/app.js?v=16" defer></script>
 </body>
 </html>

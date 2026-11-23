@@ -72,6 +72,7 @@ const state = {
   page: 1,
   hasMore: false,
   loading: false,
+  cataloguePageFailed: false,
   draggedId: null,
   exactJobs: new Set(),
   lastCompletedDirectJob: 0,
@@ -304,7 +305,10 @@ function showView(options = {}) {
   if (viewName === "account") renderAccount();
   if (viewName === "admin") refreshJobs();
   if (viewName === "library") balanceCabinetShelves();
-  if (viewName === "discover") packDiscoverSections();
+  if (viewName === "discover") {
+    packDiscoverSections();
+    requestAnimationFrame(loadVisibleCataloguePage);
+  }
   queueSpineTitles();
 }
 
@@ -650,6 +654,7 @@ function invalidateCatalogue() {
   state.catalogueRequest++;
   state.loading = false;
   state.hasMore = false;
+  state.cataloguePageFailed = false;
   state.results = [];
   state.discoverGroups = [];
   clearGenreBrowse();
@@ -705,7 +710,11 @@ async function refreshResults(reset, load, query = "") {
   const generation = ++state.catalogueRequest;
   let rendered = false;
   state.loading = true;
-  if (reset) $("#catalogue-end").replaceChildren();
+  state.cataloguePageFailed = false;
+  if (reset) {
+    state.hasMore = false;
+    $("#catalogue-end").replaceChildren();
+  }
   $("#results").setAttribute("aria-busy", "true");
   $("#search").disabled = Boolean(query);
   updatePagination();
@@ -727,16 +736,17 @@ async function refreshResults(reset, load, query = "") {
     if (reset) {
       state.results = [];
       $("#results").innerHTML = `<div class="empty">${escapeHTML(error.message)}</div>`;
-    } else state.page = Math.max(1, state.page - 1);
+    } else {
+      state.page = Math.max(1, state.page - 1);
+      state.cataloguePageFailed = true;
+    }
   } finally {
     if (generation === state.catalogueRequest) {
       state.loading = false;
       $("#search").disabled = false;
       $("#results").removeAttribute("aria-busy");
       updatePagination();
-      if (rendered && horizontalSearchRow && state.hasMore) {
-        requestAnimationFrame(() => loadMoreDiscoverRow(horizontalSearchRow));
-      }
+      if (rendered && state.hasMore) requestAnimationFrame(loadVisibleCataloguePage);
     }
   }
 }
@@ -806,7 +816,7 @@ function renderResults({ append = false } = {}) {
   }
   const groups = state.currentQuery
     ? [{ title: "Search results", books }]
-    : groupDiscoverBooks(books, keepBooks ? state.discoverGroups : []);
+    : groupDiscoverBooks(books, keepBooks ? state.discoverGroups : []).filter((group) => group.books.length);
   state.discoverGroups = groups;
   const options = { horizontal: layout === "grid" };
   if (keepBooks) syncBookGroups(target, groups, layout, options);
@@ -819,6 +829,7 @@ function renderResults({ append = false } = {}) {
   }
   restoreBookAnchor();
   updatePagination();
+  if (!state.loading && state.hasMore) requestAnimationFrame(loadVisibleCataloguePage);
 }
 
 function discoverScrollAnchor(target) {
@@ -855,34 +866,59 @@ function packDiscoverSections(keepWidths = false) {
 
 function packCompactGenres(target, sections, zoom) {
   if (!sections.length) return;
-  const gap = 12;
-  const width = target.clientWidth;
-  const columns = Math.max(1, Math.floor((width + gap) / (Math.max(70, 77 * zoom) + 18 + gap)));
-  const stride = (width + gap) / columns;
-  const spans = sections.map((section) => {
-    const count = Math.max(1, $(".book-row", section).children.length);
-    const span = sections.length === 1 ? columns : Math.min(columns, count, Math.ceil(Math.sqrt(count * 1.5)));
-    section.style.setProperty("--genre-width", `${span * stride - gap}px`);
-    return span;
-  });
-  const heights = sections.map((section) => section.offsetHeight);
-  const bottoms = Array(columns).fill(0);
-  sections.forEach((section, index) => {
-    const span = spans[index];
-    let top = Infinity;
-    let column = 0;
-    for (let start = 0; start + span <= columns; start++) {
-      const available = Math.max(...bottoms.slice(start, start + span));
-      if (available < top) {
-        top = available;
-        column = start;
-      }
+  const columns = Math.max(1, Math.floor(target.clientWidth / (Math.max(70, 77 * zoom) + 6)));
+  const width = target.clientWidth / columns;
+  const headingHeight = 20;
+  const cells = [];
+  const headingRows = new Set();
+  let next = 0;
+  const groups = sections.map((section) => {
+    const books = $$(".compact-book", section);
+    const spots = [];
+    // Alternate row direction at each turn so a genre stays connected across rows.
+    for (let position = 0; position < books.length; position++) {
+      const row = Math.floor(next / columns);
+      const column = next++ % columns;
+      spots.push(row * columns + (row % 2 && !state.currentQuery ? columns - 1 - column : column));
     }
-    section.style.setProperty("--genre-x", `${column * stride}px`);
-    section.style.setProperty("--genre-y", `${top}px`);
-    bottoms.fill(top + heights[index] + gap, column, column + span);
+    spots.sort((a, b) => a - b);
+    const group = { heading: $(".shelf-label", section), books, spots };
+    for (const spot of spots) cells[spot] = group;
+    headingRows.add(Math.floor(spots[0] / columns));
+    return group;
   });
-  target.style.setProperty("--genre-height", `${Math.max(...bottoms) - gap}px`);
+  const first = groups[0].books[0];
+  const bookHeight = parseFloat(getComputedStyle(first).height) - (parseFloat(first.style.getPropertyValue("--compact-heading-space")) || 0);
+  const rowTops = [];
+  let height = 0;
+  for (let row = 0; row < Math.ceil(next / columns); row++) {
+    rowTops.push(height);
+    height += bookHeight + (headingRows.has(row) ? headingHeight : 0);
+  }
+
+  target.style.setProperty("--compact-cell-width", `${width}px`);
+  target.style.setProperty("--compact-board-height", `${height}px`);
+  for (const group of groups) {
+    const start = group.spots[0];
+    const firstRow = Math.floor(start / columns);
+    const labelWidth = group.spots.filter((spot) => Math.floor(spot / columns) === firstRow).length * width;
+    group.heading.style.cssText = `left:${(start % columns) * width}px;top:${rowTops[firstRow]}px;width:${labelWidth}px`;
+    group.heading.title = group.heading.textContent;
+    group.books.forEach((book, index) => {
+      const spot = group.spots[index];
+      const row = Math.floor(spot / columns);
+      const column = spot % columns;
+      book.style.left = `${column * width}px`;
+      book.style.top = `${rowTops[row]}px`;
+      book.style.setProperty("--compact-heading-space", headingRows.has(row) ? `${headingHeight}px` : "0px");
+      const edges = [];
+      if (cells[spot - columns] !== group) edges.push("top");
+      if (!column || cells[spot - 1] !== group) edges.push("left");
+      if (column === columns - 1 || !cells[spot + 1]) edges.push("right");
+      if (!cells[spot + columns]) edges.push("bottom");
+      book.dataset.genreEdges = edges.join(" ");
+    });
+  }
 }
 
 const genreRows = new WeakMap();
@@ -921,6 +957,7 @@ async function loadGenrePage(reset = false) {
   const page = browse.page + 1;
   const target = $("#results");
   state.loading = true;
+  state.cataloguePageFailed = false;
   target.setAttribute("aria-busy", "true");
   updatePagination();
   try {
@@ -960,31 +997,33 @@ async function loadGenrePage(reset = false) {
   } catch (error) {
     if (state.genreBrowse === browse) {
       if (reset) target.innerHTML = `<div class="empty">${escapeHTML(error.message)}</div>`;
-      else setNotice(error.message, true);
+      else {
+        state.cataloguePageFailed = true;
+        setNotice(error.message, true);
+      }
     }
   } finally {
     if (state.genreBrowse === browse) {
       state.loading = false;
       target.removeAttribute("aria-busy");
       updatePagination();
-      if (browse.page === page && state.hasMore && document.body.dataset.view === "discover") {
-        requestAnimationFrame(() => {
-          if (state.genreBrowse === browse && $("#scroll-sentinel").getBoundingClientRect().top <= innerHeight + 120) loadNextPage();
-        });
-      }
+      if (browse.page === page && state.hasMore) requestAnimationFrame(loadVisibleCataloguePage);
     }
   }
 }
 
-async function loadMoreDiscoverRow(row) {
+async function loadMoreDiscoverRow(row, retry = false) {
   if (!row?.isConnected || !row.clientWidth || document.body.dataset.view !== "discover" ||
-      row.scrollWidth - row.clientWidth - row.scrollLeft > 120) return;
+      (!retry && row.scrollWidth - row.clientWidth - row.scrollLeft > 120)) return;
   if (row === horizontalSearchRow) {
-    if (state.currentQuery && state.bookLayout === "grid") await loadNextPage();
+    if (state.currentQuery && state.bookLayout === "grid" && !state.cataloguePageFailed) await loadNextPage();
     return;
   }
   const pager = genreRows.get(row);
-  if (!pager || !pager.shelf.has_more || pager.loading || pager.browse !== state.genreBrowse) return;
+  if (!pager || !pager.shelf.has_more || pager.loading || pager.browse !== state.genreBrowse || (pager.retryButton && !retry)) return;
+  if (retry) setNotice();
+  pager.retryButton?.remove();
+  pager.retryButton = null;
   pager.loading = true;
   let advanced = false;
   row.setAttribute("aria-busy", "true");
@@ -1007,7 +1046,16 @@ async function loadMoreDiscoverRow(row) {
     }
     queueSpineTitles();
   } catch (error) {
-    if (row.isConnected && state.genreBrowse === pager.browse) setNotice(error.message, true);
+    if (row.isConnected && state.genreBrowse === pager.browse) {
+      setNotice(error.message, true);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "outline-button genre-retry";
+      button.textContent = "Retry loading";
+      button.addEventListener("click", () => loadMoreDiscoverRow(row, true));
+      pager.retryButton = button;
+      row.append(button);
+    }
   } finally {
     pager.loading = false;
     row.removeAttribute("aria-busy");
@@ -1048,15 +1096,27 @@ function groupDiscoverBooks(books, previous = []) {
 }
 
 function updatePagination() {
-  const button = $("#load-more");
-  button.hidden = !state.hasMore;
-  button.disabled = state.loading;
-  button.textContent = state.loading ? "Loading" : state.genreBrowse ? "More shelves" : "Load more";
+  $("#load-more").hidden = !state.hasMore || !state.cataloguePageFailed || state.loading;
+  $("#catalogue-paging-status").textContent = state.loading && state.hasMore
+    ? (state.genreBrowse ? "Loading more genres…" : "Loading more novels…") : "";
   if (state.hasMore) $("#catalogue-end").textContent = "";
+}
+
+const CATALOGUE_PREFETCH_DISTANCE = 500;
+
+function loadVisibleCataloguePage() {
+  if (document.body.dataset.view !== "discover" || !state.hasMore || state.loading || state.cataloguePageFailed) return;
+  if (state.currentQuery && state.bookLayout === "grid") {
+    loadMoreDiscoverRow(horizontalSearchRow);
+    return;
+  }
+  const { top, bottom } = $("#scroll-sentinel").getBoundingClientRect();
+  if (top <= innerHeight + CATALOGUE_PREFETCH_DISTANCE && bottom >= -CATALOGUE_PREFETCH_DISTANCE) loadNextPage();
 }
 
 async function loadNextPage() {
   if (!state.hasMore || state.loading) return;
+  if (state.cataloguePageFailed) setNotice();
   if (state.genreBrowse) return loadGenrePage();
   state.page += 1;
   if (state.currentQuery) await runSearch(false); else await loadCatalogue(false);
@@ -2459,8 +2519,8 @@ function bindStaticEvents() {
   });
   $("#load-more").addEventListener("click", loadNextPage);
   new IntersectionObserver((entries) => {
-    if (entries[0].isIntersecting && currentView() === "discover" && !(state.currentQuery && state.bookLayout === "grid")) loadNextPage();
-  }, { rootMargin: "500px" }).observe($("#scroll-sentinel"));
+    if (entries.some((entry) => entry.isIntersecting) && !(state.currentQuery && state.bookLayout === "grid")) loadVisibleCataloguePage();
+  }, { rootMargin: `${CATALOGUE_PREFETCH_DISTANCE}px` }).observe($("#scroll-sentinel"));
 }
 
 async function bootstrap() {
