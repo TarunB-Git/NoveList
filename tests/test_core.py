@@ -425,6 +425,10 @@ class CoreTests(unittest.TestCase):
             last = client.get("/catalogue/shelves?shelf=fantasy&page=2&tags=fantasy", headers=headers).json()
             self.assertEqual([book["id"] for book in last["items"]], [6, 5, 4, 3, 2, 1])
             self.assertFalse(last["has_more"])
+            fitted = client.get("/catalogue/shelves?shelf_size=7", headers=headers).json()["shelves"][0]
+            self.assertEqual([book["id"] for book in fitted["books"]], list(range(30, 23, -1)))
+            fitted_next = client.get("/catalogue/shelves?shelf=fantasy&page=2&shelf_size=7", headers=headers).json()
+            self.assertEqual([book["id"] for book in fitted_next["items"]], list(range(23, 16, -1)))
             self.assertEqual(client.get("/catalogue/shelves?page=2", headers=headers).json()["shelves"], [])
             searched = client.post("/search", json={"query": "story", "top_k": 30}, headers=headers).json()
             self.assertEqual(len(searched["results"]), 24)  # default page size

@@ -565,10 +565,11 @@ def browse_shelves(
     request: Request,
     page: int = Query(default=1, ge=1),
     shelf: str | None = Query(default=None, max_length=300),
+    shelf_size: int = Query(default=24, ge=1, le=24),
     tags: List[str] = Query(default=[]),
     sort: Literal["recent", "title", "random"] = Query(default="recent"),
 ):
-    books_per_page, shelves_per_page = 24, 5
+    shelves_per_page = 5
     novels = _browse_novels(_visible_catalogue(request), tags, sort)
     groups: dict[str, tuple[str, list[dict]]] = {}
     for novel in novels:
@@ -578,15 +579,15 @@ def browse_shelves(
                 groups.setdefault(key, (name, []))[1].append(novel)
     if shelf is not None:
         books = groups.get(shelf, ("", []))[1]
-        start = (page - 1) * books_per_page
-        return {"items": [_public_novel(book) for book in books[start:start + books_per_page]], "has_more": start + books_per_page < len(books)}
+        start = (page - 1) * shelf_size
+        return {"items": [_public_novel(book) for book in books[start:start + shelf_size]], "has_more": start + shelf_size < len(books)}
 
     keys = sorted(groups, key=lambda key: (-len(groups[key][1]), key))
     start = (page - 1) * shelves_per_page
     return {
         "shelves": [
-            {"tag": key, "title": groups[key][0], "books": [_public_novel(book) for book in groups[key][1][:books_per_page]],
-             "has_more": len(groups[key][1]) > books_per_page}
+            {"tag": key, "title": groups[key][0], "books": [_public_novel(book) for book in groups[key][1][:shelf_size]],
+             "has_more": len(groups[key][1]) > shelf_size}
             for key in keys[start:start + shelves_per_page]
         ],
         "total": len(novels),
