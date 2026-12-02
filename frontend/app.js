@@ -10,13 +10,19 @@ const STATUS = {
   paused: "Paused",
 };
 const MAIN_TABS = ["discover", "library", "tiers", "community"];
+const COMMUNITY_VIEWS = new Set(["community", "collection", "new-collection", "discussion", "new-discussion"]);
 const VIEW_TITLES = {
   discover: "Discover novels",
   library: "Your library",
   tiers: "Your tier list",
   models: "How NoveList works",
   analytics: "Reading analytics",
-  community: "Community collections",
+  community: "Community",
+  collection: "Collection",
+  "new-collection": "Create a collection",
+  discussion: "Discussion",
+  "new-discussion": "Start a discussion",
+  favorites: "My favorites",
   account: "Reader profile",
   admin: "Catalogue administration",
   faq: "Frequently asked questions",
@@ -28,6 +34,11 @@ const VIEW_DESCRIPTIONS = {
   models: "See how catalogue search and personal tier suggestions work.",
   analytics: "Explore reading-state, ranking, taste, activity, and storage analytics.",
   community: "Follow reader tier lists, publish collections, reviews, and comments.",
+  collection: "Browse novels and join the conversation about this collection.",
+  "new-collection": "Create a collection to share with other readers.",
+  discussion: "Follow a conversation with other readers.",
+  "new-discussion": "Start a conversation with other readers.",
+  favorites: "The novelist owner’s S-tier bookshelf.",
   account: "View your reader profile, import a library, and manage account security.",
   admin: "Run controlled catalogue discovery and metadata collection jobs.",
   faq: "Answers about ranking, metadata, covers, requests, and reader data.",
@@ -41,20 +52,29 @@ const state = {
   trashUnlocked: false,
   libraryRequest: 0,
   activeStatus: "all",
-  tierDisplay: shelfLayout(localStorage.getItem("novellist-tier-display")) || "shelf",
-  resultLayout: localStorage.getItem("novellist-results-layout") || "shelf",
-  libraryLayout: localStorage.getItem("novellist-library-layout") || "shelf",
+  bookLayout: shelfLayout(localStorage.getItem("novellist-book-layout") || localStorage.getItem("novellist-results-layout")) || "shelf",
   cabinetOpen: false,
   reviewSuggestions: false,
+  reviewBookId: null,
   catalogueRequest: 0,
   resultSort: localStorage.getItem("novellist-results-sort") || "recent",
+  catalogueMode: localStorage.getItem("novellist-catalogue-mode") === "pages" ? "pages" : "scroll",
   results: [],
+  discoverGroups: [],
+  genreBrowse: null,
   currentQuery: "",
+  scopedQueries: {},
+  collections: [],
+  discussions: [],
+  communityPanel: "collections",
+  favorites: [],
   selectedTags: new Set(),
   catalogueTags: [],
   page: 1,
+  searchPageSize: 30,
   hasMore: false,
   loading: false,
+  cataloguePageFailed: false,
   draggedId: null,
   exactJobs: new Set(),
   lastCompletedDirectJob: 0,
@@ -80,6 +100,7 @@ async function request(path, options = {}) {
   try {
     response = await fetch(API + path, { ...options, headers });
   } catch {
+    if (options.signal?.aborted) throw options.signal.reason;
     throw new Error(`Could not reach the service at ${API}. Check the server address and try again.`);
   }
   if (!response.ok) {
@@ -163,17 +184,18 @@ function bindCoverFallbacks(root = document) {
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
   localStorage.setItem("novellist-theme", theme);
-  $("#theme").textContent = theme === "dark" ? "Light" : "Dark";
-  $("#reader-theme").textContent = theme === "dark" ? "Light appearance" : "Dark appearance";
+  const label = `Switch to ${theme === "dark" ? "light" : "dark"} mode`;
+  $("#theme").setAttribute("aria-label", label);
+  $("#theme").title = label;
 }
 
 function initTheme() {
   const saved = localStorage.getItem("novellist-theme");
   setTheme(saved || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
-  $$("[data-theme-toggle]").forEach((button) => button.addEventListener("click", () => {
+  $("#theme").addEventListener("click", () => {
     setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
     $("#reader-menu").open = false;
-  }));
+  });
 }
 
 function currentView() {
@@ -182,6 +204,16 @@ function currentView() {
 }
 
 let finishTabMotion;
+let shownRoute;
+let collectionPage;
+
+function routeParams() {
+  return new URLSearchParams(location.hash.split("?")[1]);
+}
+
+function collectionRoute(id, panel = "gallery") {
+  return `collection?id=${id}${panel === "discussion" ? "&panel=discussion" : ""}`;
+}
 
 function slideView(previous, next) {
   finishTabMotion?.();
@@ -224,35 +256,67 @@ function positionTabIndicator() {
   nav.style.setProperty("--tab-width", `${target.offsetWidth}px`);
 }
 
-function showView(viewName = currentView()) {
+function showView(options = {}) {
+  let viewName = currentView();
   if (viewName === "admin" && state.user?.role !== "admin") viewName = "discover";
+  const route = location.hash.slice(1);
   const previousView = document.body.dataset.view;
-  if (previousView === viewName) return;
+  if (previousView === viewName && shownRoute === route && !options.focusReply && !options.novelId) return;
+  shownRoute = route;
+  if (previousView === "collection" && viewName === "collection" && collectionPage?.data.id === Number(routeParams().get("id"))) {
+    selectCollectionPanel(routeParams().get("panel"));
+    focusCollectionContent(options);
+    return;
+  }
+  collectionPage = null;
   closeBookMenu();
   closeFilters();
   $("#reader-menu").open = false;
   if (previousView) window.scrollTo({ top: 0, behavior: "instant" });
   slideView(previousView, viewName);
   $$("[data-nav]").forEach((link) => {
-    const active = link.dataset.nav === viewName;
+    const active = link.dataset.nav === (COMMUNITY_VIEWS.has(viewName) ? "community" : viewName);
     link.classList.toggle("active", active);
-    if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+    if (link.dataset.nav === viewName) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   });
   positionTabIndicator();
   document.body.dataset.view = viewName;
+  syncScopedSearch(viewName);
+  syncLayoutControl(viewName);
+  const notice = $("#notice");
+  if (viewName === "library") $("#library-toolbar").append(notice);
+  else $("#route-stage").before(notice);
   document.title = `${VIEW_TITLES[viewName]} | novelist`;
   $('meta[name="description"]').setAttribute("content", VIEW_DESCRIPTIONS[viewName]);
   $('meta[property="og:title"]').setAttribute("content", `${VIEW_TITLES[viewName]} | novelist`);
   $('meta[property="og:description"]').setAttribute("content", VIEW_DESCRIPTIONS[viewName]);
   if (viewName === "analytics") renderAnalytics();
-  if (viewName === "community") renderCommunity();
+  if (viewName === "community") {
+    if (COMMUNITY_VIEWS.has(previousView)) selectCommunityPanel("collections");
+    renderCommunity();
+    if (state.communityPanel === "requests") loadNovelRequests();
+  }
+  if (viewName === "new-collection") $("#new-collection-heading").focus({ preventScroll: true });
+  if (viewName === "new-discussion") $("#new-discussion-heading").focus({ preventScroll: true });
+  if (viewName === "collection") {
+    renderCollectionPage(options);
+    renderCommunity();
+  }
+  if (viewName === "discussion") renderDiscussionPage(options);
+  if (viewName === "favorites") renderFavorites();
   if (viewName === "account") renderAccount();
   if (viewName === "admin") refreshJobs();
+  if (viewName === "library") balanceCabinetShelves();
+  if (viewName === "discover") {
+    packDiscoverSections();
+    requestAnimationFrame(loadVisibleCataloguePage);
+  }
+  queueSpineTitles();
 }
 
-function navigateTo(view) {
-  if (location.hash !== `#${view}`) history.pushState(null, "", `#${view}`);
-  showView(view);
+function navigateTo(route, options) {
+  if (location.hash !== `#${route}`) history.pushState(null, "", `#${route}`);
+  showView(options);
 }
 
 function initRouting() {
@@ -266,11 +330,12 @@ function initRouting() {
   }).observe(header);
   document.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const view = event.target.closest('a[href^="#"]')?.getAttribute("href").slice(1);
-    if (!Object.hasOwn(VIEW_TITLES, view)) return;
+    const link = event.target.closest('a[href^="#"]');
+    const route = link?.getAttribute("href").slice(1);
+    if (!route || !Object.hasOwn(VIEW_TITLES, route.split("?")[0])) return;
     event.preventDefault();
     $("#reader-menu").open = false;
-    navigateTo(view);
+    navigateTo(route, { focusReply: link.hasAttribute("data-focus-reply") });
   });
   showView();
 }
@@ -280,7 +345,7 @@ function updatePreview(data) {
   const limited = !state.user;
   $("#preview-banner").hidden = !limited;
   if (limited) {
-    $("#preview-copy").textContent = "Fictional catalogue preview";
+    $("#preview-copy").textContent = "Preview with classics and sample novels";
   }
 }
 
@@ -383,57 +448,297 @@ function toggleTag(tag) {
   if (state.currentQuery) runSearch(true); else loadCatalogue(true);
 }
 
+const SEARCH_SCOPES = {
+  discover: ["Search catalogue", "Title or story idea"],
+  library: ["Search library", "Find a saved novel"],
+  tiers: ["Search tier list", "Find a novel on your tier list"],
+  community: ["Search community", "Collection, reader, or novel"],
+};
+
+let searchOptions = [];
+let activeSearchOption = -1;
+let searchTimer;
+let suggestionRequest;
+
+function clearSuggestions() {
+  clearTimeout(searchTimer);
+  suggestionRequest?.abort();
+  searchOptions = [];
+  activeSearchOption = -1;
+  $("#search-suggestions").hidden = true;
+  $("#query").setAttribute("aria-expanded", "false");
+  $("#query").removeAttribute("aria-activedescendant");
+}
+
+function syncScopedSearch(view) {
+  clearSuggestions();
+  const inRequests = view === "community" && state.communityPanel === "requests";
+  const scope = inRequests ? ["Search novel requests", "Novel title or requester"] : SEARCH_SCOPES[view];
+  $("#discover-search").hidden = !scope;
+  $("#open-filters").hidden = view !== "discover";
+  $("#browse-sort").hidden = view !== "discover" || Boolean(state.currentQuery);
+  if (!scope) return;
+  $("#discover-search").setAttribute("aria-label", scope[0]);
+  $("#search-label").textContent = scope[0];
+  $("#query").placeholder = scope[1];
+  $("#query").value = view === "discover" ? state.currentQuery : state.scopedQueries[inRequests ? "requests" : view] || "";
+}
+
+function searchText(value) {
+  return String(value || "").normalize("NFKD").toLocaleLowerCase().replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function scopedMatches(items, query) {
+  const text = searchText(query);
+  if (!text) return items;
+  const terms = text.split(" ");
+  return items.flatMap((item) => {
+    const name = searchText(item.title || item.name);
+    const meta = searchText([item.author, item.username, item.description, item.synopsis,
+      ...(item.tags || []), ...(item.title_aliases || [])].filter(Boolean).join(" "));
+    if (!terms.every((term) => name.includes(term) || meta.includes(term))) return [];
+    const score = Number(name === text) * 10 + Number(name.startsWith(text)) * 4 + terms.filter((term) => name.includes(term)).length;
+    return [{ item, score }];
+  }).sort((a, b) => b.score - a.score).map(({ item }) => item);
+}
+
+function communityBookMatches(query) {
+  return state.collections.flatMap((collection) => scopedMatches(collection.books || [], query)
+    .map((book) => ({ ...book, collectionId: collection.id, collectionName: collection.name })));
+}
+
+function communityMatches(query, books = communityBookMatches(query)) {
+  const matches = new Map(scopedMatches(state.collections, query).map((collection) => [collection.id, collection]));
+  const bookCollections = new Set(books.map((book) => book.collectionId));
+  for (const collection of state.collections) {
+    if (bookCollections.has(collection.id)) matches.set(collection.id, collection);
+  }
+  return [...matches.values()];
+}
+
+function queueSuggestions() {
+  clearSuggestions();
+  const input = $("#query");
+  const query = input.value.trim();
+  const view = document.body.dataset.view;
+  if (!query || !SEARCH_SCOPES[view]) return;
+  const controller = new AbortController();
+  suggestionRequest = controller;
+  searchTimer = setTimeout(async () => {
+    try {
+      let matches;
+      if (view === "discover") {
+        if (state.user) {
+          if (query.length < 2) return;
+          const data = await request("/search", {
+            method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+            body: JSON.stringify({ query, top_k: 6, page_size: 6, tags: [...state.selectedTags] }),
+          });
+          matches = data.results;
+        } else {
+          matches = previewMatches(query);
+        }
+      } else if (view === "community") {
+        if (state.communityPanel === "requests") {
+          if (!state.user) return;
+          const params = new URLSearchParams({ q: query.slice(0, 300) });
+          const data = await request(`/requests?${params}`, { signal: controller.signal });
+          matches = data.requests.map(({ query: title, username }) => ({ title, username }));
+        } else {
+          const books = communityBookMatches(query);
+          matches = [...books.slice(0, 4), ...communityMatches(query, books), ...scopedMatches(state.discussions, query)];
+        }
+      } else {
+        matches = scopedMatches(view === "tiers" ? state.items.filter((item) => item.tier) : state.items, query);
+      }
+      if (controller.signal.aborted) return;
+      searchOptions = matches.slice(0, 6);
+      if (!searchOptions.length) return;
+      const list = $("#search-suggestions");
+      list.innerHTML = searchOptions.map((item, index) => {
+        const detail = item.collectionName || item.author || item.username;
+        return `<button type="button" class="search-option" id="search-option-${index}" role="option" tabindex="-1" data-search-option="${index}" aria-selected="false"><span>${escapeHTML(item.title || item.name)}</span>${detail ? `<small>${escapeHTML(detail)}</small>` : ""}</button>`;
+      }).join("");
+      list.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+    } catch (error) {
+      if (!controller.signal.aborted && error.name !== "AbortError") clearSuggestions();
+    }
+  }, view === "discover" && state.user ? 180 : 50);
+}
+
+async function submitScopedSearch(option, keyboard = false) {
+  const view = document.body.dataset.view;
+  const query = (option?.title || option?.name || $("#query").value).trim();
+  clearSuggestions();
+  closeBookMenu();
+  if (option) $("#query").value = query;
+  if (view === "community" && state.communityPanel === "requests") {
+    state.scopedQueries.requests = query.slice(0, 300);
+    await loadNovelRequests();
+    return;
+  }
+  if (view === "discover") {
+    await runSearch(true, query);
+  } else {
+    state.scopedQueries[view] = query;
+    if (view === "library") {
+      if (query) {
+        state.activeStatus = "all";
+        state.cabinetOpen = true;
+      }
+      drawLibrary();
+    }
+    if (view === "tiers") drawTierboard();
+    if (view === "community") {
+      drawCommunity();
+      if (option?.thread_id) navigateTo(`discussion?id=${option.thread_id}`);
+      else if (option?.collection_id) navigateTo(collectionRoute(option.collection_id, "discussion"));
+      else if (option) navigateTo(collectionRoute(option.collectionId || option.id), { novelId: option.novel_id, keyboard });
+      return;
+    }
+  }
+  if (!option || view !== document.body.dataset.view) return;
+  const book = $(`[data-book-key="${bookID(option)}"]`, document.getElementById(view));
+  if (!book) return;
+  book.scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (book.matches(BOOK_TRIGGER)) openBookMenu(book, { pin: true, keyboard });
+  else $("input", book)?.focus({ preventScroll: true });
+}
+
+function bindScopedSearch() {
+  const form = $("#discover-search");
+  const input = $("#query");
+  const list = $("#search-suggestions");
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    submitScopedSearch();
+  });
+  input.addEventListener("input", () => {
+    const view = document.body.dataset.view;
+    const applied = view === "discover" ? state.currentQuery : state.scopedQueries[view];
+    if (!input.value && applied) submitScopedSearch();
+    else queueSuggestions();
+  });
+  input.addEventListener("focus", queueSuggestions);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !list.hidden) {
+      event.preventDefault();
+      clearSuggestions();
+    }
+    if (event.key === "Enter" && activeSearchOption >= 0) {
+      event.preventDefault();
+      submitScopedSearch(searchOptions[activeSearchOption], true);
+    }
+    if (!searchOptions.length || !["ArrowDown", "ArrowUp"].includes(event.key)) return;
+    event.preventDefault();
+    const last = searchOptions.length - 1;
+    activeSearchOption = event.key === "ArrowDown"
+      ? (activeSearchOption + 1) % searchOptions.length
+      : activeSearchOption <= 0 ? last : activeSearchOption - 1;
+    const active = list.children[activeSearchOption];
+    $$("[role=option]", list).forEach((option) => option.setAttribute("aria-selected", String(option === active)));
+    input.setAttribute("aria-activedescendant", active.id);
+    active.scrollIntoView({ block: "nearest" });
+  });
+  list.addEventListener("pointerdown", (event) => event.preventDefault());
+  list.addEventListener("click", (event) => {
+    const option = event.target.closest("[data-search-option]");
+    if (option) submitScopedSearch(searchOptions[Number(option.dataset.searchOption)]);
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!form.contains(event.target)) clearSuggestions();
+  });
+  input.addEventListener("blur", clearSuggestions);
+}
+
 function invalidateCatalogue() {
   state.catalogueRequest++;
   state.loading = false;
   state.hasMore = false;
+  state.cataloguePageFailed = false;
   state.results = [];
+  state.discoverGroups = [];
+  clearGenreBrowse();
   $("#search").disabled = false;
   closeBookMenu();
 }
 
-async function loadCatalogue(reset = false) {
+function usesHorizontalRows(layout) {
+  return layout === "shelf" || layout === "grid";
+}
+
+function booksPerVisibleRow(layout) {
+  const covers = layout === "grid";
+  const zoom = Number($("#header-zoom-slider").value) / 100;
+  const gap = covers ? 10 : 3;
+  const width = $("#content").clientWidth - (covers ? 24 : 42);
+  return Math.max(1, Math.min(24, Math.floor((width + gap) / ((covers ? 145 : 56) * zoom + gap))));
+}
+
+function cataloguePreviewPage(items, page, size) {
+  const start = (page - 1) * size;
+  const paged = state.catalogueMode === "pages";
+  return { items: paged ? items.slice(start, start + size) : items, total: items.length, has_more: paged && start + size < items.length, demo: true };
+}
+
+async function loadCatalogue(reset = false, page = 1) {
   if (state.loading && !reset) return;
   if (reset) {
     closeBookMenu();
     state.page = 1;
     state.currentQuery = "";
-    $("#browse-sort").hidden = false;
     state.resultSort = resultSortForBrowse();
     $("#result-sort").value = state.resultSort;
-    $("#query").value = "";
+    if (document.body.dataset.view === "discover") syncScopedSearch("discover");
   }
-  const params = new URLSearchParams({ page: state.page, page_size: 40, sort: resultSortForBrowse() });
+  if (usesHorizontalRows(state.bookLayout)) return loadGenrePage(reset, page);
+  clearGenreBrowse();
+  const pageSize = 40;
+  const params = new URLSearchParams({ page, page_size: pageSize, sort: resultSortForBrowse() });
   state.selectedTags.forEach((tag) => params.append("tags", tag));
-  await refreshResults(reset, async () => {
+  return refreshResults(reset, page, async () => {
     if (state.user) return request(`/catalogue?${params}`);
-    let items = previewMatches();
+    const items = previewMatches();
     if (state.resultSort === "title") items.sort((a,b) => a.title.localeCompare(b.title));
     if (state.resultSort === "random") items.sort((a,b) => ((bookID(a) * 2654435761) >>> 0) - ((bookID(b) * 2654435761) >>> 0));
-    return { items, total: items.length, has_more: false, demo: true };
+    return cataloguePreviewPage(items, page, pageSize);
   });
 }
 
-async function runSearch(reset = true) {
-  const query = (reset ? $("#query").value : state.currentQuery).trim();
+async function runSearch(reset = true, queryText = state.currentQuery, page = 1) {
+  const query = queryText.trim();
   if (!query) return loadCatalogue(true);
   if (state.loading && !reset) return;
   if (reset) {
     closeBookMenu();
+    clearGenreBrowse();
     state.page = 1;
     state.currentQuery = query;
-    $("#browse-sort").hidden = true;
+    state.searchPageSize = state.catalogueMode === "pages" && usesHorizontalRows(state.bookLayout) ? booksPerVisibleRow(state.bookLayout) : 30;
+    if (document.body.dataset.view === "discover") $("#browse-sort").hidden = true;
   }
-  const body = { query, top_k: 600, page: state.page, page_size: 30, tags: [...state.selectedTags] };
-  await refreshResults(reset, async () => state.user ? request("/search", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  }) : { results: previewMatches(query), has_more: false, demo: true }, query);
+  const pageSize = state.searchPageSize;
+  const body = { query, top_k: 600, page, page_size: pageSize, tags: [...state.selectedTags] };
+  return refreshResults(reset, page, async () => {
+    if (state.user) return request("/search", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const data = cataloguePreviewPage(previewMatches(query), page, pageSize);
+    return { ...data, results: data.items };
+  }, query);
 }
 
-async function refreshResults(reset, load, query = "") {
+async function refreshResults(reset, page, load, query = "") {
   const generation = ++state.catalogueRequest;
+  const append = !reset && state.catalogueMode === "scroll";
+  let rendered = false;
   state.loading = true;
-  if (reset) $("#catalogue-end").replaceChildren();
+  state.cataloguePageFailed = false;
+  if (reset) {
+    state.hasMore = false;
+    $("#catalogue-end").replaceChildren();
+  }
   $("#results").setAttribute("aria-busy", "true");
   $("#search").disabled = Boolean(query);
   updatePagination();
@@ -441,13 +746,14 @@ async function refreshResults(reset, load, query = "") {
     const data = await load();
     if (generation !== state.catalogueRequest) return;
     const items = query ? data.results : data.items;
-    state.results = reset ? items : mergeUnique(state.results, items);
+    state.page = page;
+    state.results = append ? mergeUnique(state.results, items) : items;
     state.hasMore = data.has_more;
     updatePreview(data);
-    $("#results-title").textContent = query ? `Results for “${query}”` : "Discover";
     const total = query ? state.results.length : data.total;
     $("#results-count").textContent = `${total.toLocaleString()} ${total === 1 ? "novel" : "novels"}${query && data.has_more ? " shown" : ""}`;
-    renderResults();
+    renderResults({ append });
+    rendered = true;
     if (query && reset && state.user) maybeStartExactDiscovery(query, items);
   } catch (error) {
     if (generation !== state.catalogueRequest) return;
@@ -455,15 +761,17 @@ async function refreshResults(reset, load, query = "") {
     if (reset) {
       state.results = [];
       $("#results").innerHTML = `<div class="empty">${escapeHTML(error.message)}</div>`;
-    } else state.page = Math.max(1, state.page - 1);
+    } else state.cataloguePageFailed = true;
   } finally {
     if (generation === state.catalogueRequest) {
       state.loading = false;
       $("#search").disabled = false;
       $("#results").removeAttribute("aria-busy");
       updatePagination();
+      if (rendered && state.hasMore) requestAnimationFrame(loadVisibleCataloguePage);
     }
   }
+  return rendered && generation === state.catalogueRequest;
 }
 
 function mergeUnique(existing, incoming) {
@@ -515,75 +823,471 @@ async function requestExactTitle(title) {
   } catch (error) { setNotice(error.message, true); }
 }
 
-function renderResults() {
+function renderResults({ append = false } = {}) {
   const target = $("#results");
   const books = state.results;
-  const layout = state.resultLayout;
+  const layout = state.bookLayout;
+  const keepBooks = append && target.dataset.layout === layout && $(".book-section", target);
+  const anchor = keepBooks ? discoverScrollAnchor(target) : null;
   target.className = "book-collection discovery-books";
   target.dataset.layout = layout;
   if (!books.length) {
+    observeHorizontalSearch(null);
     target.innerHTML = '<div class="empty">No novels match these filters.</div>';
     updatePagination();
     return;
   }
   const groups = state.currentQuery
     ? [{ title: "Search results", books }]
-    : groupDiscoverBooks(books);
-  drawBookGroups(target, groups, layout);
+    : groupDiscoverBooks(books, keepBooks ? state.discoverGroups : []).filter((group) => group.books.length);
+  state.discoverGroups = groups;
+  const options = { horizontal: layout === "grid" };
+  if (keepBooks) syncBookGroups(target, groups, layout, options);
+  else drawBookGroups(target, groups, layout, options);
+  observeHorizontalSearch(state.catalogueMode === "scroll" && state.currentQuery && layout === "grid" ? $(".book-row", target) : null);
+  packDiscoverSections(Boolean(keepBooks));
+  if (anchor?.book.isConnected) {
+    const shift = anchor.book.getBoundingClientRect().top - anchor.top;
+    if (Math.abs(shift) >= 1) window.scrollBy({ top: shift, behavior: "instant" });
+  }
   restoreBookAnchor();
   updatePagination();
+  if (!state.loading && state.hasMore) requestAnimationFrame(loadVisibleCataloguePage);
 }
 
-function groupDiscoverBooks(books) {
+function discoverScrollAnchor(target) {
+  if (document.body.dataset.view !== "discover" || !window.scrollY) return null;
+  const header = $(".site-header").getBoundingClientRect().bottom;
+  for (const book of $$("[data-book-key]", target)) {
+    const box = book.getBoundingClientRect();
+    if (box.bottom > header && box.top < innerHeight && box.left < innerWidth && box.right > 0) {
+      return { book, top: box.top };
+    }
+  }
+  return null;
+}
+
+function packDiscoverSections(keepWidths = false) {
+  const target = $("#results");
+  const layout = target.dataset.layout;
+  if (!target.clientWidth || !["shelf", "grid", "dense"].includes(layout)) return;
+  const zoom = Number($("#header-zoom-slider").value) / 100;
+  const sections = $$(":scope > .book-section", target);
+  if (layout === "dense") {
+    packCompactGenres(target, sections, zoom);
+    return;
+  }
+  for (const section of sections) {
+    if (keepWidths && section.style.getPropertyValue("--genre-width")) continue;
+    if ($(".genre-pages", section)) {
+      section.style.setProperty("--genre-width", "100%");
+      continue;
+    }
+    const books = $$("[data-book-key]", section);
+    const row = $(".book-row", section);
+    const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
+    const width = books.reduce((total, book) => total + (layout === "shelf" ? $(".book-spine", book) : book).offsetWidth + gap, 18);
+    section.style.setProperty("--genre-width", `${Math.ceil(Math.max(158, width))}px`);
+  }
+}
+
+function packCompactGenres(target, sections, zoom) {
+  if (!sections.length) return;
+  const columns = Math.max(1, Math.floor(target.clientWidth / (Math.max(70, 77 * zoom) + 6)));
+  const width = target.clientWidth / columns;
+  const headingHeight = 20;
+  const cells = [];
+  const headingRows = new Set();
+  let next = 0;
+  const groups = sections.map((section) => {
+    const books = $$(".compact-book", section);
+    const spots = [];
+    // Alternate row direction at each turn so a genre stays connected across rows.
+    for (let position = 0; position < books.length; position++) {
+      const row = Math.floor(next / columns);
+      const column = next++ % columns;
+      spots.push(row * columns + (row % 2 && !state.currentQuery ? columns - 1 - column : column));
+    }
+    spots.sort((a, b) => a - b);
+    const group = { heading: $(".shelf-label", section), books, spots };
+    for (const spot of spots) cells[spot] = group;
+    headingRows.add(Math.floor(spots[0] / columns));
+    return group;
+  });
+  const first = groups[0].books[0];
+  const bookHeight = parseFloat(getComputedStyle(first).height) - (parseFloat(first.style.getPropertyValue("--compact-heading-space")) || 0);
+  const rowTops = [];
+  let height = 0;
+  for (let row = 0; row < Math.ceil(next / columns); row++) {
+    rowTops.push(height);
+    height += bookHeight + (headingRows.has(row) ? headingHeight : 0);
+  }
+
+  target.style.setProperty("--compact-cell-width", `${width}px`);
+  target.style.setProperty("--compact-board-height", `${height}px`);
+  for (const group of groups) {
+    const start = group.spots[0];
+    const firstRow = Math.floor(start / columns);
+    const labelWidth = group.spots.filter((spot) => Math.floor(spot / columns) === firstRow).length * width;
+    group.heading.style.cssText = `left:${(start % columns) * width}px;top:${rowTops[firstRow]}px;width:${labelWidth}px`;
+    group.heading.title = group.heading.textContent;
+    group.books.forEach((book, index) => {
+      const spot = group.spots[index];
+      const row = Math.floor(spot / columns);
+      const column = spot % columns;
+      book.style.left = `${column * width}px`;
+      book.style.top = `${rowTops[row]}px`;
+      book.style.setProperty("--compact-heading-space", headingRows.has(row) ? `${headingHeight}px` : "0px");
+      const edges = [];
+      if (cells[spot - columns] !== group) edges.push("top");
+      if (!column || cells[spot - 1] !== group) edges.push("left");
+      if (column === columns - 1 || !cells[spot + 1]) edges.push("right");
+      if (!cells[spot + columns]) edges.push("bottom");
+      book.dataset.genreEdges = edges.join(" ");
+    });
+  }
+}
+
+const genreRows = new WeakMap();
+let horizontalSearchRow;
+const genreVisibility = new IntersectionObserver((entries) => {
+  for (const entry of entries) if (entry.isIntersecting) loadMoreDiscoverRow(entry.target);
+}, { rootMargin: "140px" });
+
+function observeHorizontalSearch(row) {
+  if (horizontalSearchRow === row) return;
+  if (horizontalSearchRow) genreVisibility.unobserve(horizontalSearchRow);
+  horizontalSearchRow = row;
+  if (row) genreVisibility.observe(row);
+}
+
+function clearGenreBrowse() {
+  state.genreBrowse?.rows.forEach((row) => genreVisibility.unobserve(row));
+  state.genreBrowse = null;
+  observeHorizontalSearch(null);
+}
+
+function genreParams(browse, page) {
+  const params = new URLSearchParams({ page, sort: browse.sort });
+  browse.tags.forEach((tag) => params.append("tags", tag));
+  if (browse.size) params.set("shelf_size", browse.size);
+  return params;
+}
+
+async function loadGenrePage(reset, page) {
+  if (reset) {
+    invalidateCatalogue();
+    const layout = state.bookLayout;
+    const size = state.catalogueMode === "pages" ? booksPerVisibleRow(layout) : null;
+    state.genreBrowse = { layout, size, page: 0, sort: resultSortForBrowse(), tags: [...state.selectedTags], rows: [] };
+    $("#catalogue-end").replaceChildren();
+  }
+  const browse = state.genreBrowse;
+  if (!browse || state.loading) return;
+  const paged = state.catalogueMode === "pages";
+  const replace = reset || paged;
+  const target = $("#results");
+  state.loading = true;
+  state.cataloguePageFailed = false;
+  target.setAttribute("aria-busy", "true");
+  updatePagination();
+  try {
+    let result;
+    if (state.user) {
+      result = await request(`/catalogue/shelves?${genreParams(browse, page)}`);
+    } else {
+      const books = previewMatches();
+      if (browse.sort === "title") books.sort((a, b) => a.title.localeCompare(b.title));
+      if (browse.sort === "random") books.sort((a, b) => ((bookID(a) * 2654435761) >>> 0) - ((bookID(b) * 2654435761) >>> 0));
+      result = { total: books.length, demo: true, has_more: false, shelves: PREVIEW_SECTIONS.map((title, section) => {
+        const previewBooks = books.filter((book) => book.section === section);
+        const data = cataloguePreviewPage(previewBooks, 1, browse.size || 24);
+        return { tag: title, title, previewBooks, books: data.items, has_more: data.has_more };
+      }).filter((shelf) => shelf.books.length) };
+    }
+    if (state.genreBrowse !== browse) return;
+    browse.page = page;
+    state.hasMore = result.has_more;
+    updatePreview(result);
+    $("#results-count").textContent = `${result.total.toLocaleString()} ${result.total === 1 ? "novel" : "novels"}`;
+    if (replace) {
+      browse.rows.forEach((row) => genreVisibility.unobserve(row));
+      browse.rows.length = 0;
+      target.dataset.layout = browse.layout;
+      target.replaceChildren();
+    }
+    if (!result.shelves.length && replace) target.innerHTML = '<div class="empty">No novels match these filters.</div>';
+    for (const shelf of result.shelves) {
+      const section = shelfElement(groupMarkup([shelf], browse.layout, { horizontal: true }));
+      target.append(section);
+      const row = $(".book-row", section);
+      $$('[data-book-key]', row).forEach((trigger, index) => bindShelfBook(trigger, shelf.books[index]));
+      const pager = { browse, shelf, page: 1, loading: false, seen: new Set(shelf.books.map(bookID)) };
+      genreRows.set(row, pager);
+      browse.rows.push(row);
+      if (shelf.has_more) {
+        if (paged) addGenrePager(section, row, pager);
+        else genreVisibility.observe(row);
+      }
+    }
+    packDiscoverSections(!replace);
+    queueSpineTitles();
+  } catch (error) {
+    if (state.genreBrowse === browse) {
+      if (reset) target.innerHTML = `<div class="empty">${escapeHTML(error.message)}</div>`;
+      else {
+        state.cataloguePageFailed = true;
+        setNotice(error.message, true);
+      }
+    }
+  } finally {
+    if (state.genreBrowse === browse) {
+      state.loading = false;
+      target.removeAttribute("aria-busy");
+      updatePagination();
+      if (browse.page === page && state.hasMore) requestAnimationFrame(loadVisibleCataloguePage);
+    }
+  }
+  return state.genreBrowse === browse && browse.page === page;
+}
+
+function loadMoreDiscoverRow(row) {
+  if (state.catalogueMode !== "scroll" || !row?.isConnected || !row.clientWidth || document.body.dataset.view !== "discover" ||
+      row.scrollWidth - row.clientWidth - row.scrollLeft > 120) return;
+  if (row === horizontalSearchRow) {
+    if (state.currentQuery && state.bookLayout === "grid" && !state.cataloguePageFailed) loadNextPage();
+    return;
+  }
+  const pager = genreRows.get(row);
+  if (pager && !pager.retryButton) loadGenreBooks(row, pager.page + 1);
+}
+
+function addGenrePager(section, row, pager) {
+  const controls = shelfElement(`<nav class="genre-pages" aria-label="${escapeHTML(pager.shelf.title)} pages">
+    <button type="button" class="outline-button" data-genre-step="-1" aria-label="Previous books">‹</button>
+    <span class="subtle" role="status"></span>
+    <button type="button" class="outline-button" data-genre-step="1" aria-label="Next books">›</button>
+  </nav>`);
+  if (pager.browse.layout === "shelf") section.append(controls);
+  else row.before(controls);
+  pager.controls = controls;
+  controls.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-genre-step]");
+    if (button) loadGenreBooks(row, pager.page + Number(button.dataset.genreStep));
+  });
+  updateGenrePager(pager);
+}
+
+function updateGenrePager(pager) {
+  if (!pager.controls) return;
+  const [previous, next] = $$("button", pager.controls);
+  previous.disabled = pager.loading || pager.page <= 1;
+  next.disabled = pager.loading || !pager.shelf.has_more;
+  $("[role=status]", pager.controls).textContent = `Page ${pager.page}`;
+}
+
+async function loadGenreBooks(row, page) {
+  const pager = genreRows.get(row);
+  if (!pager || pager.loading || pager.browse !== state.genreBrowse || page < 1 || (page > pager.page && !pager.shelf.has_more)) return;
+  if (pager.retryButton || pager.failed) setNotice();
+  pager.retryButton?.remove();
+  pager.retryButton = null;
+  pager.loading = true;
+  const paged = state.catalogueMode === "pages";
+  let advanced = false;
+  updateGenrePager(pager);
+  row.setAttribute("aria-busy", "true");
+  try {
+    const params = genreParams(pager.browse, page);
+    params.set("shelf", pager.shelf.tag);
+    const data = pager.shelf.previewBooks
+      ? cataloguePreviewPage(pager.shelf.previewBooks, page, pager.browse.size)
+      : await request(`/catalogue/shelves?${params}`);
+    if (!row.isConnected || state.genreBrowse !== pager.browse) return;
+    pager.page = page;
+    pager.failed = false;
+    advanced = !paged && data.has_more;
+    pager.shelf.has_more = data.has_more;
+    if (!data.has_more) genreVisibility.unobserve(row);
+    if (paged) {
+      closeBookMenu();
+      row.replaceChildren();
+      pager.seen.clear();
+    }
+    for (const book of data.items) {
+      const id = bookID(book);
+      if (pager.seen.has(id)) continue;
+      pager.seen.add(id);
+      const trigger = shelfElement(bookMarkup(book, pager.browse.layout));
+      row.append(trigger);
+      bindShelfBook(trigger, book);
+    }
+    if (paged) row.scrollLeft = 0;
+    queueSpineTitles();
+  } catch (error) {
+    if (row.isConnected && state.genreBrowse === pager.browse) {
+      setNotice(error.message, true);
+      pager.failed = true;
+      if (!paged) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "outline-button genre-retry";
+        button.textContent = "Retry loading";
+        button.addEventListener("click", () => loadGenreBooks(row, page));
+        pager.retryButton = button;
+        row.append(button);
+      }
+    }
+  } finally {
+    pager.loading = false;
+    updateGenrePager(pager);
+    row.removeAttribute("aria-busy");
+    if (!row.isConnected) genreVisibility.unobserve(row);
+    else if (advanced) requestAnimationFrame(() => loadMoreDiscoverRow(row));
+  }
+}
+
+function groupDiscoverBooks(books, previous = []) {
+  if (!state.user && !state.selectedTags.size) {
+    return PREVIEW_SECTIONS.map((title, section) => ({ title, books: books.filter((book) => book.section === section) }));
+  }
   const tagKey = (tag) => tag.toLocaleLowerCase();
   const catalogueTags = new Map(state.catalogueTags.map((tag) => [tagKey(tag.name), tag]));
   const featured = new Set([...state.catalogueTags]
     .sort((a, b) => b.count - a.count).slice(0, 8).map((tag) => tagKey(tag.name)));
   const selected = new Set([...state.selectedTags].map(tagKey));
-  const shelves = new Map();
+  const shelves = new Map(previous.map((group) => [group.key, { ...group, books: [...group.books] }]));
+  const placed = new Set(previous.flatMap((group) => group.books.map(bookID)));
   const tagCount = (tag) => catalogueTags.get(tag)?.count || 1;
   const placeScore = (tag) => Math.log2(tagCount(tag) + 1) / (1 + (shelves.get(tag)?.books.length || 0) * .35);
   for (const book of books) {
+    if (placed.has(bookID(book))) continue;
     const tags = new Map((book.tags || []).map((tag) => [tagKey(tag), tag]));
     const matches = [...tags.keys()].filter((tag) => featured.has(tag));
     const preferred = [...tags.keys()].find((tag) => selected.has(tag));
     const candidates = matches.length ? matches : [...tags.keys()];
     const key = preferred || candidates.sort((a, b) => placeScore(b) - placeScore(a))[0] || "";
     if (!shelves.has(key)) {
-      shelves.set(key, { title: catalogueTags.get(key)?.name || tags.get(key) || "Untagged", books: [] });
+      shelves.set(key, { key, title: catalogueTags.get(key)?.name || tags.get(key) || "Untagged", books: [] });
     }
     shelves.get(key).books.push(book);
   }
+  if (previous.length) return [...shelves.values()];
   const ordered = [...shelves.keys()].sort((a, b) =>
     Number(Boolean(b)) - Number(Boolean(a)) || tagCount(b) - tagCount(a) || a.localeCompare(b));
   return ordered.map((tag) => shelves.get(tag));
 }
 
+function currentCataloguePage() {
+  return state.genreBrowse?.page || state.page;
+}
+
 function updatePagination() {
-  const button = $("#load-more");
-  button.hidden = !state.hasMore;
-  button.disabled = state.loading;
-  button.textContent = state.loading ? "Loading" : "Load more";
+  const paged = state.catalogueMode === "pages";
+  const page = currentCataloguePage();
+  $("#load-more").hidden = paged || !state.hasMore || !state.cataloguePageFailed || state.loading;
+  $("#catalogue-paging-status").textContent = state.loading && (state.hasMore || (paged && page > 1))
+    ? (state.genreBrowse ? "Loading more genres…" : "Loading more novels…") : "";
+  $$(".catalogue-pages").forEach((nav) => {
+    nav.hidden = !paged || (nav.classList.contains("catalogue-pages-bottom") && page <= 1 && !state.hasMore);
+    $(".catalogue-page-number", nav).textContent = `Page ${page}`;
+    $("[data-catalogue-step='-1']", nav).disabled = state.loading || page <= 1;
+    $("[data-catalogue-step='1']", nav).disabled = state.loading || !state.hasMore;
+  });
   if (state.hasMore) $("#catalogue-end").textContent = "";
 }
 
-async function loadNextPage() {
-  if (!state.hasMore || state.loading) return;
-  state.page += 1;
-  if (state.currentQuery) await runSearch(false); else await loadCatalogue(false);
+const CATALOGUE_PREFETCH_DISTANCE = 500;
+
+function loadVisibleCataloguePage() {
+  if (state.catalogueMode !== "scroll" || document.body.dataset.view !== "discover" || !state.hasMore || state.loading || state.cataloguePageFailed) return;
+  if (state.currentQuery && state.bookLayout === "grid") {
+    loadMoreDiscoverRow(horizontalSearchRow);
+    return;
+  }
+  const { top, bottom } = $("#scroll-sentinel").getBoundingClientRect();
+  if (top <= innerHeight + CATALOGUE_PREFETCH_DISTANCE && bottom >= -CATALOGUE_PREFETCH_DISTANCE) loadNextPage();
+}
+
+function loadNextPage() {
+  return changeCataloguePage(currentCataloguePage() + 1);
+}
+
+async function changeCataloguePage(page, focusStep = 0) {
+  if (state.loading || page < 1 || (page > currentCataloguePage() && !state.hasMore)) return;
+  if (state.cataloguePageFailed) setNotice();
+  const loaded = state.currentQuery ? await runSearch(false, state.currentQuery, page) : await loadCatalogue(false, page);
+  if (loaded && state.catalogueMode === "pages" && document.body.dataset.view === "discover") {
+    window.scrollTo({ top: 0, behavior: "instant" });
+    if (focusStep && document.activeElement === document.body) {
+      const controls = $(".discover-results-tools .catalogue-pages");
+      const button = $(`[data-catalogue-step="${focusStep}"]:not(:disabled)`, controls);
+      (button || $(".catalogue-page-number", controls)).focus({ preventScroll: true });
+    }
+  }
+}
+
+const BOOK_VIEWS = new Set(["discover", "library", "tiers", "favorites", "community", "collection"]);
+
+function syncLayoutControl(view) {
+  const control = $("#book-layout");
+  control.hidden = !BOOK_VIEWS.has(view) || (view === "community" && state.communityPanel !== "collections");
+  $$('[data-layout-choice]', control).forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.layoutChoice === state.bookLayout));
+  });
+  const mode = $("#catalogue-mode");
+  mode.hidden = view !== "discover";
+  $$('[data-catalogue-mode]', mode).forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.catalogueMode === state.catalogueMode));
+  });
 }
 
 function initResultControls() {
-  const layout = $("#result-view");
-  $$('[data-result-layout]', layout).forEach((button) => {
-    button.setAttribute("aria-pressed", String(button.dataset.resultLayout === state.resultLayout));
-    button.addEventListener("click", () => {
-      closeBookMenu();
-      state.resultLayout = button.dataset.resultLayout;
-      localStorage.setItem("novellist-results-layout", state.resultLayout);
-      setSelectedLayout("result-view", "result-layout", state.resultLayout);
-      renderResults();
-    });
+  let resultsWidth;
+  const results = $("#results");
+  new ResizeObserver(([{ contentRect: { width } }]) => {
+    if (!width || width === resultsWidth) return;
+    resultsWidth = width;
+    if (results.dataset.layout === "dense") packDiscoverSections();
+  }).observe(results);
+  results.addEventListener("scroll", ({ target }) => {
+    if (target.matches(".book-row")) loadMoreDiscoverRow(target);
+  }, { capture: true, passive: true });
+  $("#catalogue-mode").addEventListener("click", (event) => {
+    const mode = event.target.closest("[data-catalogue-mode]")?.dataset.catalogueMode;
+    if (!mode || mode === state.catalogueMode) return;
+    state.catalogueMode = mode;
+    localStorage.setItem("novellist-catalogue-mode", mode);
+    syncLayoutControl("discover");
+    setNotice();
+    window.scrollTo({ top: 0, behavior: "instant" });
+    if (state.currentQuery) runSearch(true); else loadCatalogue(true);
+  });
+  $$(".catalogue-pages").forEach((nav) => nav.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-catalogue-step]");
+    if (button && state.catalogueMode === "pages") {
+      const step = Number(button.dataset.catalogueStep);
+      changeCataloguePage(currentCataloguePage() + step, document.activeElement === button ? step : 0);
+    }
+  }));
+  $("#book-layout").addEventListener("click", (event) => {
+    const view = document.body.dataset.view;
+    const layout = event.target.closest("[data-layout-choice]")?.dataset.layoutChoice;
+    if (!BOOK_VIEWS.has(view) || !layout || layout === state.bookLayout) return;
+    closeBookMenu();
+    const changedGenreLayout = usesHorizontalRows(layout) || usesHorizontalRows(state.bookLayout);
+    state.bookLayout = layout;
+    localStorage.setItem("novellist-book-layout", layout);
+    syncLayoutControl(view);
+    if (changedGenreLayout && !state.currentQuery) loadCatalogue(true);
+    else if (changedGenreLayout && state.catalogueMode === "pages") runSearch(true);
+    else if (state.results.length) renderResults();
+    drawLibrary();
+    drawTierboard();
+    if (view === "community") drawCommunity();
+    if (view === "collection" && collectionPage) drawCollectionGallery();
+    if (state.favorites.length) drawFavorites();
+    if (view === "tiers" && state.reviewSuggestions && !focusReviewBook(state.reviewBookId)) nextSuggestedBook();
   });
   const sort = $("#result-sort");
   sort.value = state.resultSort;
@@ -619,6 +1323,8 @@ async function refreshLibrary({ keepBooks = false } = {}) {
     setLibrary(data);
     drawLibrary(keepBooks);
     drawTierboard(keepBooks);
+    collectionPage?.refreshPicker?.();
+    if (!keepBooks && collectionPage) drawCollectionGallery();
     if (keepBooks) {
       $$("#results [data-book-key], #collection-detail [data-book-key]").forEach((trigger) => {
         const book = shelfBooks.get(trigger);
@@ -642,68 +1348,133 @@ function drawLibrary(keepBooks = false) {
   const target = $("#books");
   const filters = $("#filters");
   const toolbar = $("#library-toolbar");
-  const layout = state.libraryLayout;
+  const layout = state.bookLayout;
+  const covers = layout === "grid";
   const closed = layout === "shelf" && !state.cabinetOpen;
-  toolbar.hidden = !state.user || closed;
-  setSelectedLayout("library-view", "library-layout", layout);
-  if (!state.user) {
-    target.innerHTML = '<div class="empty">Sign in to start a personal library.</div>';
-    return;
-  }
+  toolbar.hidden = !state.user;
+  filters.inert = closed;
   const status = state.activeStatus;
-  if (!keepBooks || !filters.firstElementChild) {
+  if (state.user && filters.dataset.status !== status) {
+    filters.dataset.status = status;
     filters.innerHTML = timelineMarkup("Reading status", "filter", READING_STOPS, status, status === "all" ? "All statuses" : STATUS[status]) +
       `<button type="button" class="text-button library-all" aria-pressed="${status === "all"}">All</button>`;
     wireTimeline(filters, "filter", READING_STOPS, status, (next) => changeLibraryFilter(next, "#book-track-filter"));
     $(".library-all", filters).onclick = () => changeLibraryFilter("all", ".library-all");
   }
+  const query = state.scopedQueries.library;
+  const books = scopedMatches(state.items, query);
   const groups = READING_STOPS.map(([value, title]) => ({
-    title, books: status === "all" || status === value ? state.items.filter((item) => displayStatus(item.status) === value) : [],
-  })).filter((group) => group.books.length);
+    title, books: status === "all" || status === value ? books.filter((item) => displayStatus(item.status) === value) : [],
+  })).filter((group) => usesHorizontalRows(layout) || group.books.length);
+  const hasBooks = groups.some((group) => group.books.length);
   const canReuse = keepBooks && target.dataset.layout === layout;
   target.dataset.layout = layout;
-  const empty = '<div class="empty">No saved novels in this reading state.</div>';
+  const empty = !state.user ? "Sign in to start a personal library." : query
+    ? "No saved novels match this search." : "No saved novels in this reading state.";
   const shelves = layout === "shelf" ? $(".cabinet-interior", target) : target;
-  if (canReuse && shelves) {
-    if (groups.length) {
-      $(":scope > .empty", shelves)?.remove();
-      syncBookGroups(shelves, groups, layout);
-    } else if (!$(":scope > .empty", shelves)) {
-      shelves.innerHTML = empty;
-    }
+  if (canReuse && shelves && layout === "shelf") {
+    syncBookGroups(shelves, groups, layout);
+    const inscription = $(".cabinet-inscription", shelves);
+    inscription.hidden = hasBooks;
+    inscription.textContent = empty;
+    balanceCabinetShelves();
+    queueSpineTitles();
     return;
   }
   if (layout === "shelf") {
-    const offsets = shelfOffsets(target);
     target.innerHTML = `<div class="library-cabinet" ${closed ? "" : "data-open"}>
-      <div class="cabinet-interior" ${closed ? "inert" : ""}>${groups.length ? groupMarkup(groups, layout) : empty}</div>
-      <div class="cabinet-doors" ${closed ? "" : "inert"}>
-        <button type="button" class="cabinet-door left" aria-label="Open left cabinet door"><span aria-hidden="true"></span></button>
-        <button type="button" class="cabinet-door right" aria-label="Open right cabinet door"><span aria-hidden="true"></span></button>
+      <div class="cabinet-interior" ${closed ? "inert" : ""}>${groupMarkup(groups, layout)}
+        <p class="cabinet-inscription" ${hasBooks ? "hidden" : ""}>${empty}</p></div>
+      <div class="cabinet-doors">
+        ${["left", "right"].map((side) => `<button type="button" class="cabinet-door ${side}" data-cabinet-side="${side}" aria-label="${closed ? "Open" : "Close"} ${side} cabinet door" aria-expanded="${!closed}"><span aria-hidden="true"></span></button>`).join("")}
       </div></div>`;
     bindBookGroups(target, groups);
-    restoreShelfOffsets(target, offsets);
-    $$(".cabinet-door", target).forEach((door) => door.addEventListener("click", (event) => {
-      state.cabinetOpen = true;
-      const cabinet = $(".library-cabinet", target);
-      cabinet.setAttribute("data-open", "");
-      $(".cabinet-interior", cabinet).inert = false;
-      $(".cabinet-doors", cabinet).inert = true;
-      toolbar.hidden = false;
-      if (event.detail === 0) $("#book-track-filter").focus({ preventScroll: true });
-    }));
+    balanceCabinetShelves();
+    queueSpineTitles();
   } else if (groups.length) {
-    drawBookGroups(target, groups, layout);
+    const options = { horizontal: covers };
+    if (canReuse) {
+      $(":scope > .empty", target)?.remove();
+      syncBookGroups(target, groups, layout, options);
+    } else drawBookGroups(target, groups, layout, options);
+    if (covers && !hasBooks) target.insertAdjacentHTML("afterbegin", `<p class="empty library-cover-inscription">${empty}</p>`);
   } else {
-    target.innerHTML = empty;
+    target.innerHTML = `<div class="empty">${empty}</div>`;
   }
 }
 
+function balanceCabinetShelves() {
+  const interior = $(".cabinet-interior", $("#books"));
+  if (!interior) return;
+  const rows = $$(".book-row", interior);
+  const width = rows[0]?.clientWidth;
+  if (!width) return;
+  const style = getComputedStyle(rows[0]);
+  const capacity = width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const gap = parseFloat(style.columnGap) || 0;
+  const home = READING_STOPS.map(() => []);
+  for (const book of $$("[data-book-key]", interior)) {
+    const status = displayStatus(shelfBooks.get(book)?.status);
+    const index = READING_STOPS.findIndex(([value]) => value === status);
+    if (index >= 0) home[index].push({ book, width: $(".book-spine", book).offsetWidth });
+  }
+  const destinations = rows.map(() => []);
+  home.forEach((books, homeIndex) => {
+    if (!books.length) return;
+    let rowIndex = homeIndex;
+    let used = 0;
+    for (const { book, width: spineWidth } of books) {
+      if (used && used + gap + spineWidth > capacity && rowIndex + 1 < rows.length && !home[rowIndex + 1].length) {
+        rowIndex++;
+        used = 0;
+      }
+      destinations[rowIndex].push(book);
+      used += spineWidth + (used ? gap : 0);
+    }
+  });
+  rows.forEach((row, index) => {
+    const shelf = row.parentElement;
+    const label = $(".shelf-label", shelf);
+    const title = home[index].length ? READING_STOPS[index][1] : "";
+    if (label.textContent !== title) label.textContent = title;
+    const first = destinations[index][0];
+    const description = title || (first ? `${STATUS[shelfBooks.get(first).status]} continued` : "");
+    if (description && shelf.getAttribute("aria-label") !== description) shelf.setAttribute("aria-label", description);
+    else if (!description) shelf.removeAttribute("aria-label");
+    $(".shelf-empty", row)?.remove();
+    let next = row.firstElementChild;
+    for (const book of destinations[index]) {
+      if (book !== next) {
+        if (row.moveBefore) row.moveBefore(book, next);
+        else row.insertBefore(book, next);
+      }
+      next = book.nextElementSibling;
+    }
+  });
+}
+
+function setCabinetOpen(open) {
+  const cabinet = $(".library-cabinet");
+  if (!cabinet) return;
+  if (!open) closeBookMenu();
+  state.cabinetOpen = open;
+  cabinet.toggleAttribute("data-open", open);
+  $(".cabinet-interior", cabinet).inert = !open;
+  $("#filters").inert = !open;
+  $$(".cabinet-door", cabinet).forEach((door) => {
+    door.setAttribute("aria-label", `${open ? "Close" : "Open"} ${door.dataset.cabinetSide} cabinet door`);
+    door.setAttribute("aria-expanded", String(open));
+  });
+}
+
 function changeLibraryFilter(status, focusSelector) {
-  if (state.activeStatus === status) return;
+  if (state.activeStatus === status) {
+    if (status === "all") return;
+    status = "all";
+  }
   closeBookMenu();
   state.activeStatus = status;
-  drawLibrary();
+  drawLibrary(true);
   $(focusSelector, $("#filters"))?.focus({ preventScroll: true });
 }
 
@@ -722,8 +1493,7 @@ async function cacheCover(novelId, button) {
 }
 
 function drawTierboard(keepBooks = false) {
-  const layout = state.tierDisplay;
-  setSelectedLayout("tier-view", "display", layout);
+  const layout = state.bookLayout;
   const target = $("#tierboard");
   const suggestions = state.items.filter((item) => item.tier && item.tier_source === "suggested");
   const review = $("#review-suggestions");
@@ -735,9 +1505,10 @@ function drawTierboard(keepBooks = false) {
     return;
   }
   const tiers = state.trashUnlocked ? [...TIERS, TRASH_TIER] : TIERS;
+  const books = scopedMatches(state.items, state.scopedQueries.tiers);
   const groups = tiers.map((tier) => ({ tier, title: tier === TRASH_TIER ? "Trash" : `Tier ${tier}`, books:
-    state.items.filter((item) => item.tier === tier).sort((a, b) => (a.tier_position ?? 0) - (b.tier_position ?? 0)) }));
-  const options = { tiers: true, draggable: true };
+    books.filter((item) => item.tier === tier).sort((a, b) => (a.tier_position ?? 0) - (b.tier_position ?? 0)) }));
+  const options = { tiers: true, draggable: true, review: state.reviewSuggestions, scope: target.id, horizontal: layout === "grid" };
   if (keepBooks && target.dataset.layout === layout) {
     $(":scope > .empty", target)?.remove();
     syncBookGroups(target, groups, layout, options);
@@ -752,9 +1523,19 @@ function drawTierboard(keepBooks = false) {
   }
   bindTierDrag(target, async (id, tier, order) => {
     try {
+      if (state.reviewSuggestions && state.savedBooks.get(id)?.tier_source === "suggested") setReviewBook(id);
+      if (state.scopedQueries.tiers) {
+        const complete = state.items.filter((book) => book.tier === tier && book.novel_id !== id)
+          .sort((a, b) => a.tier_position - b.tier_position).map((book) => book.novel_id);
+        const index = order.indexOf(id);
+        const next = complete.indexOf(order[index + 1]);
+        const previous = complete.indexOf(order[index - 1]);
+        complete.splice(next >= 0 ? next : previous >= 0 ? previous + 1 : complete.length, 0, id);
+        order = complete;
+      }
       await request(`/collection/${id}/move`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tier, ordered_novel_ids: order }) });
       await refreshLibrary({ keepBooks: true });
-      setNotice("Tier list updated.");
+      if (!advanceReview(id)) setNotice("Tier list updated.");
     } catch (error) { setNotice(error.message, true); }
   });
 }
@@ -826,27 +1607,18 @@ function bindTierDrag(root, onDrop) {
 }
 
 function initCollectionControls() {
-  $("#library-view").addEventListener("click", (event) => {
-    const layout = event.target.closest("[data-library-layout]")?.dataset.libraryLayout;
-    if (!layout || layout === state.libraryLayout) return;
-    closeBookMenu();
-    state.libraryLayout = layout;
-    localStorage.setItem("novellist-library-layout", layout);
-    drawLibrary();
-  });
-  $("#tier-view").addEventListener("click", (event) => {
-    const layout = event.target.closest("[data-display]")?.dataset.display;
-    if (!layout || layout === state.tierDisplay) return;
-    closeBookMenu();
-    state.tierDisplay = layout;
-    localStorage.setItem("novellist-tier-display", layout);
-    drawTierboard();
+  new ResizeObserver(balanceCabinetShelves).observe($("#books"));
+  $("#books").addEventListener("click", (event) => {
+    if (event.target.closest(".cabinet-door")) setCabinetOpen(!state.cabinetOpen);
   });
   $("#review-suggestions").addEventListener("click", () => {
     state.reviewSuggestions = !state.reviewSuggestions;
+    state.reviewBookId = null;
     closeBookMenu();
     drawTierboard();
-    if (state.reviewSuggestions) nextSuggestedBook();
+    if (state.reviewSuggestions && !nextSuggestedBook(suggestedBookIds()) && state.scopedQueries.tiers) {
+      setNotice("No suggestions match this search.");
+    }
   });
 }
 
@@ -905,7 +1677,6 @@ async function renderAccount() {
       ${data.favorite_tags?.length ? `<div class="taste-tags">${data.favorite_tags.map((tag) => `<span>${escapeHTML(tag)}</span>`).join("")}</div>` : ""}
       <div class="profile-actions">
         <button type="button" class="outline-button" data-profile-action="public">View public profile</button>
-        <button type="button" class="text-button" data-profile-action="logout">Sign out</button>
       </div></article>`;
   } catch (error) {
     if (state.user === reader) target.innerHTML = `<div class="empty">${escapeHTML(error.message)}</div>`;
@@ -913,25 +1684,140 @@ async function renderAccount() {
 }
 
 async function renderCommunity() {
-  const target = $("#shared-collections");
+  const token = state.token;
   try {
     const data = await request("/shared-collections");
-    target.innerHTML = data.collections.length ? data.collections.map((collection) => `<article class="collection-card"><h2>${escapeHTML(collection.name)}</h2><button class="text-button byline" data-reader="${escapeHTML(collection.username)}" type="button">by ${escapeHTML(collection.username)}</button>${collection.description ? `<p>${escapeHTML(collection.description)}</p>` : ""}<div class="collection-actions"><button class="small-button" data-open-collection="${collection.id}" type="button">Open tier list</button><button class="small-button" data-follow-collection="${collection.id}" data-following="${collection.following ? "true" : "false"}" type="button">${collection.following ? "Unfollow" : "Follow"} · ${collection.followers}</button></div></article>`).join("") : '<div class="empty">No public collections yet. Create the first one.</div>';
-    $$('[data-open-collection]', target).forEach((button) => button.addEventListener("click", () => openCollection(Number(button.dataset.openCollection))));
-    $$('[data-follow-collection]', target).forEach((button) => button.addEventListener("click", () => followCollection(Number(button.dataset.followCollection), button.dataset.following !== "true")));
-    $$('[data-reader]', target).forEach((button) => button.addEventListener("click", () => openReaderProfile(button.dataset.reader)));
-  } catch (error) { target.innerHTML = `<div class="empty">${escapeHTML(error.message)}</div>`; }
+    if (token !== state.token) return;
+    state.collections = data.collections;
+    state.discussions = (data.discussion || []).map((entry) => ({ ...entry, description: entry.body }));
+    drawCommunity();
+    drawRelatedCollections();
+    if (document.body.dataset.view === "community" && state.communityPanel === "collections" &&
+        document.activeElement === $("#query")) queueSuggestions();
+  } catch (error) {
+    if (token !== state.token) return;
+    const message = `<div class="empty">${escapeHTML(error.message)}</div>`;
+    $("#shared-collections").innerHTML = message;
+  }
+}
+
+function discussionTime(created_at) {
+  const date = new Date(created_at);
+  const elapsed = Math.max(0, Math.floor((Date.now() - date.getTime()) / 60000));
+  const time = elapsed < 1 ? "Just now" : elapsed < 60 ? `${elapsed}m ago` : elapsed < 1440
+    ? `${Math.floor(elapsed / 60)}h ago` : `${Math.floor(elapsed / 1440)}d ago`;
+  return `<time datetime="${escapeHTML(created_at)}">${time}</time>`;
+}
+
+function discussionMarkup({ collection_id, thread_id, name, body, username, created_at, comment_count }) {
+  const href = thread_id ? `#discussion?id=${thread_id}` : `#${collectionRoute(collection_id, "discussion")}`;
+  const noun = thread_id ? (comment_count === 1 ? "reply" : "replies") : (comment_count === 1 ? "comment" : "comments");
+  return `<article class="discussion-item">
+    <a class="collection-title" href="${href}">${escapeHTML(name)}</a>
+    <p>${escapeHTML(body)}</p>
+    <div class="discussion-item-meta"><small>${escapeHTML(username)} · ${comment_count} ${noun} · ${discussionTime(created_at)}</small>
+      <a class="text-link" href="${href}" data-focus-reply aria-label="Reply to ${escapeHTML(name)}">Reply</a></div>
+  </article>`;
+}
+
+function collectionPreviewMarkup(books, layout) {
+  if (!books.length) return `<span class="collection-preview-empty">${glyph("LibraryBig")}</span>`;
+  return books.slice(0, 3).map((book) => {
+    const title = escapeHTML(book.title);
+    const binding = Math.abs(bookID(book)) % 8;
+    if (layout === "shelf") return `<span class="collection-mini-spine shelf-book" data-binding="${binding}" title="${title}"><strong>${title}</strong></span>`;
+    if (layout === "list") return `<span class="collection-preview-title" title="${title}">${title}</span>`;
+    const cover = `<span class="book-face shelf-book" data-binding="${binding}">${coverMarkup(book, "book-jacket")}</span>`;
+    return layout === "dense" ? `<span class="collection-preview-tile">${cover}<span class="collection-preview-title" title="${title}">${title}</span></span>` : cover;
+  }).join("");
+}
+
+function drawCommunity() {
+  const target = $("#shared-collections");
+  target.dataset.layout = state.bookLayout;
+  const query = state.scopedQueries.community;
+  const collections = query ? communityMatches(query) : state.collections;
+  const discussions = scopedMatches(state.discussions, query);
+  $("#discussion-highlights").innerHTML = discussions.slice(0, 4).map(discussionMarkup).join("") ||
+    `<p class="subtle">${query ? "No discussions match this search." : "No recent discussions."}</p>`;
+  if (!collections.length) {
+    target.innerHTML = `<div class="empty">${query ? "No collections match this search." : "No public collections yet."}</div>`;
+    return;
+  }
+  target.innerHTML = collections.map(({ id, name, username, description, following, followers, books }) => `<article class="collection-card">
+    <a class="collection-preview" href="#${collectionRoute(id)}" aria-label="Open ${escapeHTML(name)}">${collectionPreviewMarkup(books, state.bookLayout)}</a>
+    <div class="collection-summary">
+      <h2><a class="collection-title" href="#${collectionRoute(id)}">${escapeHTML(name)}</a></h2>
+      ${description ? `<p>${escapeHTML(description)}</p>` : ""}
+      <div class="collection-meta"><button class="text-button byline" data-reader="${escapeHTML(username)}" type="button">${glyph("CircleUserRound")} ${escapeHTML(username)}</button>
+        <a class="text-link" href="#${collectionRoute(id, "discussion")}">Discuss</a>
+        <button class="outline-button" data-follow-collection="${id}" aria-pressed="${Boolean(following)}" type="button">${following ? "Following" : "Follow"}${followers ? ` · ${followers}` : ""}</button></div>
+    </div>
+  </article>`).join("");
+  bindCoverFallbacks(target);
+}
+
+function selectCommunityPanel(panel, focus = false) {
+  const changed = state.communityPanel !== panel;
+  state.communityPanel = panel;
+  $("#collections-panel").hidden = panel !== "collections";
+  $("#community-actions").hidden = panel !== "collections";
+  $("#novel-requests-panel").hidden = panel !== "requests";
+  $$("#community-tabs [role=tab]").forEach((tab) => {
+    const selected = tab.dataset.communityPanel === panel;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    if (selected && focus) tab.focus();
+  });
+  if (changed) {
+    syncScopedSearch("community");
+    syncLayoutControl("community");
+    if (panel === "requests") loadNovelRequests();
+  }
+}
+
+async function renderFavorites() {
+  const target = $("#owner-favorites");
+  try {
+    state.favorites = (await request("/favorites")).items;
+    drawFavorites();
+  } catch (error) {
+    target.innerHTML = `<div class="empty">${escapeHTML(error.message)}</div>`;
+  }
+}
+
+function drawFavorites() {
+  const target = $("#owner-favorites");
+  if (state.favorites.length) drawBookGroups(target, [{ title: "S tier", books: state.favorites }], state.bookLayout);
+  else target.innerHTML = '<div class="empty">No S-tier favorites have been added yet.</div>';
 }
 
 async function createSharedCollection(event) {
   event.preventDefault();
   if (!state.user) return openLogin();
+  const form = event.currentTarget;
+  const button = $('button[type="submit"]', form);
+  const feedback = $(".form-message", form);
+  if (button.disabled) return;
+  const data = Object.fromEntries(new FormData(form));
+  button.disabled = true;
+  feedback.textContent = "";
   try {
-    await request("/shared-collections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: $("#collection-name").value, description: $("#collection-description").value, visibility: "public" }) });
-    event.target.reset();
-    await renderCommunity();
+    const { id } = await request("/shared-collections", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+    });
+    form.reset();
+    if (currentView() !== "new-collection") {
+      if (currentView() === "community") renderCommunity();
+      return;
+    }
+    state.scopedQueries.community = "";
+    navigateTo(collectionRoute(id));
     setNotice("Collection created.");
-  } catch (error) { setNotice(error.message, true); }
+  } catch (error) {
+    feedback.dataset.state = "error";
+    feedback.textContent = error.message;
+  } finally { button.disabled = false; }
 }
 
 async function followCollection(collectionId, following) {
@@ -943,79 +1829,427 @@ async function followCollection(collectionId, following) {
   } catch (error) { setNotice(error.message, true); }
 }
 
-async function openCollection(collectionId) {
-  closeBookMenu();
-  openModal("collection-modal");
-  const target = $("#collection-detail");
-  target.innerHTML = '<div class="skeleton wide"></div>';
-  try {
-    const [collection, comments] = await Promise.all([request(`/shared-collections/${collectionId}`), request(`/shared-collections/${collectionId}/comments`)]);
-    const savedOptions = state.items.map((item) => `<option value="${item.novel_id}">${escapeHTML(item.title)}</option>`).join("");
-    const owned = state.user?.id === collection.user_id;
-    const groups = TIERS.map((tier) => ({ tier, title: `Tier ${tier}`, books:
-      collection.items.filter((book) => (book.tier || "C") === tier).sort((a,b) => a.position - b.position) }));
-    target.innerHTML = `<h2>${escapeHTML(collection.name)}</h2><p class="subtle">by ${escapeHTML(collection.username)} · ${collection.followers} followers</p><p>${escapeHTML(collection.description)}</p>
-      <div class="book-collection shared-books" data-layout="list">${collection.items.length ? groupMarkup(owned ? groups : groups.filter((group) => group.books.length), "list", { tiers: true, draggable: owned }) : '<div class="empty">No novels have been added yet.</div>'}</div>
-      ${state.user?.id === collection.user_id ? `<div class="collection-actions" style="margin-top:12px"><select id="collection-item-select">${savedOptions || '<option value="">Save a novel first</option>'}</select><button id="add-collection-item" class="small-button" type="button">Add saved novel</button></div>` : ""}
-      <h3>Comments</h3><div class="comment-list">${comments.comments.length ? comments.comments.map((comment) => `<div class="comment"><strong>${escapeHTML(comment.username)}</strong> ${escapeHTML(comment.body)}</div>`).join("") : '<p class="subtle">No comments yet.</p>'}</div>
-      <form id="collection-comment-form" class="collection-actions" style="margin-top:10px"><input id="collection-comment" maxlength="2000" required placeholder="Add to the discussion"><button class="small-button" type="submit">Comment</button></form>`;
-    if (collection.items.length) {
-      bindBookGroups(target, owned ? groups : groups.filter((group) => group.books.length));
-      if (owned) bindTierDrag(target, async (id, tier, order) => {
-        try {
-          await request(`/shared-collections/${collectionId}/items/${id}/move`, {
-            method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tier, ordered_novel_ids: order }),
-          });
-          await openCollection(collectionId);
-          setNotice("Collection updated.");
-        } catch (error) { setNotice(error.message, true); }
-      });
-    }
-    $("#add-collection-item")?.addEventListener("click", () => addCollectionItem(collectionId));
-    $("#collection-comment-form").addEventListener("submit", (event) => submitCollectionComment(event, collectionId));
-  } catch (error) { target.innerHTML = `<div class="empty">${escapeHTML(error.message)}</div>`; }
-}
-
-async function addCollectionItem(collectionId) {
-  const novelId = Number($("#collection-item-select").value);
-  if (!novelId) return;
-  try {
-    await request(`/shared-collections/${collectionId}/items`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ novel_id: novelId }) });
-    await openCollection(collectionId);
-    setNotice("Novel added to the collection.");
-  } catch (error) { setNotice(error.message, true); }
-}
-
-async function submitCollectionComment(event, collectionId) {
+async function createDiscussion(event) {
   event.preventDefault();
   if (!state.user) return openLogin();
+  const form = event.currentTarget;
+  const submit = $('button[type="submit"]', form);
+  const feedback = $(".form-message", form);
+  if (submit.disabled) return;
+  submit.disabled = true;
+  feedback.textContent = "";
   try {
-    await request(`/shared-collections/${collectionId}/comments`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body: $("#collection-comment").value }) });
-    await openCollection(collectionId);
-    setNotice("Comment posted.");
-  } catch (error) { setNotice(error.message, true); }
+    const data = Object.fromEntries(new FormData(form));
+    const { id } = await request("/discussions", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+    });
+    form.reset();
+    if (currentView() === "new-discussion") navigateTo(`discussion?id=${id}`);
+    else if (currentView() === "community") renderCommunity();
+  } catch (error) {
+    feedback.dataset.state = "error";
+    feedback.textContent = error.message;
+  } finally { submit.disabled = false; }
+}
+
+function communityMessage({ username, created_at, body }) {
+  return `<article class="community-message"><header><strong>${escapeHTML(username)}</strong>${discussionTime(created_at)}</header><p>${escapeHTML(body)}</p></article>`;
+}
+
+function communityConversation(messages, empty, label) {
+  return `<div class="community-messages" aria-live="polite">${messages.map(communityMessage).join("") || `<p class="subtle" data-empty-thread>${empty}</p>`}</div>
+    <form class="discussion-composer">
+      <textarea name="body" aria-label="${label}" maxlength="2000" required rows="3" placeholder="${label}"></textarea>
+      <div class="discussion-submit"><p class="form-message" role="status"></p><button class="primary-button" type="submit">Post reply</button></div>
+    </form>`;
+}
+
+function bindConversation(target, endpoint) {
+  const form = $(".discussion-composer", target);
+  const field = $("textarea", form);
+  const submit = $('button[type="submit"]', form);
+  const feedback = $(".form-message", form);
+  const messages = $(".community-messages", target);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!state.user) return openLogin();
+    if (submit.disabled) return;
+    const body = field.value;
+    submit.disabled = true;
+    try {
+      const message = await request(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body }),
+      });
+      if (form.isConnected) {
+        $("[data-empty-thread]", messages)?.remove();
+        messages.insertAdjacentHTML("beforeend", communityMessage(message));
+        if (field.value === body) field.value = "";
+        feedback.dataset.state = "";
+        feedback.textContent = "Reply posted.";
+        const tab = $("[data-collection-panel=discussion]", target);
+        if (tab) tab.textContent = `Discussion · ${messages.childElementCount}`;
+      }
+    } catch (error) {
+      feedback.dataset.state = "error";
+      feedback.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
+
+async function renderDiscussionPage({ focusReply = false } = {}) {
+  const threadId = Number(routeParams().get("id"));
+  const target = $("#discussion-detail");
+  if (!Number.isSafeInteger(threadId) || threadId < 1) {
+    target.innerHTML = '<div class="empty">Discussion not found.</div>';
+    return;
+  }
+  target.innerHTML = '<div class="skeleton wide"></div>';
+  const loading = target.firstElementChild;
+  try {
+    const thread = await request(`/discussions/${threadId}`);
+    if (!loading.isConnected || currentView() !== "discussion") return;
+    target.innerHTML = `<header class="community-detail-header"><h1 tabindex="-1">${escapeHTML(thread.title)}</h1></header>
+      <div class="thread-opening">${communityMessage(thread)}</div>
+      ${communityConversation(thread.replies, "No replies yet.", "Write a reply")}`;
+    bindConversation(target, `/discussions/${threadId}/replies`);
+    $(focusReply ? "textarea" : "h1", target).focus({ preventScroll: !focusReply });
+  } catch (error) {
+    if (loading.isConnected) target.innerHTML = `<div class="empty">${escapeHTML(error.message)}</div>`;
+  }
+}
+
+function drawRelatedCollections() {
+  const target = $("#related-collections");
+  const current = collectionPage?.data;
+  target.hidden = true;
+  if (!current) return;
+  const ids = new Set(current.items.map(bookID));
+  const authors = new Set(current.items.map((book) => searchText(book.author)).filter((name) => name && name !== "unknown"));
+  const related = state.collections.filter((collection) => collection.id !== current.id).map((collection) => {
+    const shared = collection.books.filter((book) => ids.has(bookID(book))).length;
+    const sameAuthors = new Set(collection.books.map((book) => searchText(book.author)).filter((name) => authors.has(name)));
+    return { collection, score: shared * 4 + sameAuthors.size };
+  }).sort((a, b) => b.score - a.score || b.collection.followers - a.collection.followers);
+  if (!related.length) return;
+  const similar = related.filter(({ score }) => score > 0);
+  target.innerHTML = `<h2>${similar.length ? "Similar collections" : "More collections"}</h2><div class="related-collection-list">${(similar.length ? similar : related).slice(0, 5).map(({ collection }) => `<article class="discussion-item">
+    <a class="collection-title" href="#${collectionRoute(collection.id)}">${escapeHTML(collection.name)}</a>
+    ${collection.description ? `<p>${escapeHTML(collection.description)}</p>` : ""}
+    <small>${escapeHTML(collection.username)} · ${collection.books.length} ${collection.books.length === 1 ? "novel" : "novels"}</small>
+  </article>`).join("")}</div>`;
+  target.hidden = false;
+}
+
+function drawCollectionGallery() {
+  const { data, owned } = collectionPage;
+  const target = $("#shared-books");
+  if (!data.items.length) {
+    target.removeAttribute("data-layout");
+    target.innerHTML = '<div class="empty">No novels have been added yet.</div>';
+    return;
+  }
+  const groups = TIERS.map((tier) => ({ tier, title: `Tier ${tier}`, books:
+    data.items.filter((book) => (book.tier || "C") === tier).sort((a, b) => a.position - b.position) }));
+  drawBookGroups(target, owned ? groups : groups.filter((group) => group.books.length), state.bookLayout,
+    { tiers: true, draggable: owned, scope: `shared-${data.id}` });
+  if (owned) bindTierDrag(target, collectionPage.moveBook);
+}
+
+function selectCollectionPanel(panel) {
+  const thread = panel === "discussion";
+  closeBookMenu();
+  $("#collection-gallery").hidden = thread;
+  $("#collection-discussion").hidden = !thread;
+  const actions = $(".collection-gallery-actions", $("#collection-detail"));
+  if (actions) actions.hidden = thread;
+  $$("[data-collection-panel]").forEach((tab) => {
+    const active = (tab.dataset.collectionPanel === "discussion") === thread;
+    tab.classList.toggle("active", active);
+    if (active) tab.setAttribute("aria-current", "true"); else tab.removeAttribute("aria-current");
+  });
+  if (!thread) queueSpineTitles();
+}
+
+function focusCollectionContent({ focusReply = false, novelId, keyboard = false } = {}) {
+  const target = $("#collection-detail");
+  if (focusReply && !$("#collection-discussion").hidden) {
+    $("#collection-discussion textarea").focus();
+  } else if (novelId && !$("#collection-gallery").hidden) {
+    const novel = $(`[data-book-key="${novelId}"]`, target);
+    if (!novel) return;
+    novel.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (novel.matches(BOOK_TRIGGER)) openBookMenu(novel, { pin: true, keyboard });
+    else $("input", novel)?.focus({ preventScroll: true });
+  }
+}
+
+async function renderCollectionPage(options = {}) {
+  const params = routeParams();
+  const id = Number(params.get("id"));
+  const target = $("#collection-detail");
+  const token = state.token;
+  collectionPage = null;
+  $("#related-collections").hidden = true;
+  if (!Number.isSafeInteger(id) || id < 1) {
+    target.innerHTML = '<div class="empty">Collection not found.</div>';
+    return;
+  }
+  target.innerHTML = '<div class="skeleton wide"></div>';
+  const loading = target.firstElementChild;
+  const endpoint = `/shared-collections/${id}`;
+  try {
+    const [data, { comments }] = await Promise.all([request(endpoint), request(`${endpoint}/comments`)]);
+    if (!loading.isConnected || currentView() !== "collection" || token !== state.token) return;
+    const owned = state.user?.id === data.user_id;
+    const page = { data, owned };
+    if (owned) page.moveBook = async (novelId, tier, order) => {
+      try {
+        await request(`${endpoint}/items/${novelId}/move`, {
+          method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tier, ordered_novel_ids: order }),
+        });
+        const updated = await request(endpoint);
+        if (collectionPage === page) updateCollectionBooks(updated);
+      } catch (error) { if (collectionPage === page) setNotice(error.message, true); }
+    };
+    collectionPage = page;
+    target.innerHTML = `<header class="community-detail-header"><h1 tabindex="-1">${escapeHTML(data.name)}</h1>
+      <p class="subtle">${escapeHTML(data.username)} · <span id="collection-size"></span></p>
+      ${data.description ? `<p>${escapeHTML(data.description)}</p>` : ""}</header>
+      <div class="collection-page-toolbar">
+        <nav class="segmented collection-panels" aria-label="Collection sections">
+          <a href="#${collectionRoute(id)}" data-collection-panel="gallery">Gallery</a>
+          <a href="#${collectionRoute(id, "discussion")}" data-collection-panel="discussion">Discussion · ${comments.length}</a>
+        </nav>
+        ${owned ? `<div class="collection-gallery-actions">
+          <p id="collection-picker-feedback" class="form-message" role="status"></p>
+          <button id="toggle-collection-picker" type="button" class="outline-button" aria-expanded="false" aria-controls="collection-picker">${glyph("BookPlus")} Add saved novels</button>
+        </div>` : ""}
+      </div>
+      <div id="collection-gallery">
+        ${owned ? collectionPickerMarkup() : ""}
+        <div id="shared-books" class="book-collection shared-books"></div>
+      </div>
+      <div id="collection-discussion" hidden>${communityConversation([...comments].reverse(), "Start the conversation.", "Write a comment")}</div>`;
+    updateCollectionBooks(data);
+    if (owned) bindCollectionPicker(page, endpoint);
+    bindConversation(target, `${endpoint}/comments`);
+    selectCollectionPanel(params.get("panel"));
+    $("h1", target).focus({ preventScroll: true });
+    focusCollectionContent(options);
+  } catch (error) {
+    if (loading.isConnected) target.innerHTML = `<div class="empty">${escapeHTML(error.message)}</div>`;
+  }
+}
+
+function updateCollectionBooks(data) {
+  closeBookMenu();
+  collectionPage.data = data;
+  const count = data.items.length;
+  $("#collection-size").textContent = `${count} ${count === 1 ? "novel" : "novels"}`;
+  drawCollectionGallery();
+  drawRelatedCollections();
+  collectionPage.refreshPicker?.();
+}
+
+function collectionPickerMarkup() {
+  return `<form id="collection-picker" class="collection-picker" hidden>
+    <label for="collection-picker-search">Search your library</label>
+    <input id="collection-picker-search" type="search" placeholder="Title, author, or tag" autocomplete="off">
+    <div id="collection-picker-results" class="collection-picker-results" aria-label="Saved novels"></div>
+    <div class="collection-picker-actions">
+      <button type="button" id="collection-picker-more" class="text-button" hidden>Show more novels</button>
+      <button type="submit" class="primary-button" disabled>Add selected</button>
+    </div>
+  </form>`;
+}
+
+function bindCollectionPicker(page, endpoint) {
+  const form = $("#collection-picker");
+  const toggle = $("#toggle-collection-picker");
+  const search = $("#collection-picker-search");
+  const results = $("#collection-picker-results");
+  const feedback = $("#collection-picker-feedback");
+  const more = $("#collection-picker-more");
+  const submit = $('button[type="submit"]', form);
+  const selected = new Set();
+  const pageSize = 48;
+  let limit = pageSize;
+  let saving = false;
+
+  const updateButton = () => {
+    submit.disabled = saving || !selected.size;
+    submit.textContent = selected.size ? `Add ${selected.size} ${selected.size === 1 ? "novel" : "novels"}` : "Add selected";
+  };
+
+  function drawPicker() {
+    if (form.hidden) return;
+    const included = new Set(page.data.items.map(bookID));
+    for (const id of selected) if (included.has(id) || !state.savedBooks.has(id)) selected.delete(id);
+    const sorted = [...state.items].sort((a, b) => a.title.localeCompare(b.title));
+    const matching = scopedMatches(sorted, search.value);
+    const offset = results.scrollTop;
+    results.innerHTML = matching.slice(0, limit).map((book) => {
+      const id = bookID(book);
+      const added = included.has(id);
+      return `<label class="collection-picker-book">
+        <input type="checkbox" value="${id}" ${selected.has(id) ? "checked" : ""} ${added ? "disabled" : ""}>
+        <span class="book-face shelf-book" data-binding="${id % 8}">${coverMarkup(book, "book-jacket")}</span>
+        <span><strong>${escapeHTML(book.title)}</strong>${book.author ? `<small>${escapeHTML(book.author)}</small>` : ""}</span>
+        ${added ? '<small class="picker-added">Already added</small>' : ""}
+      </label>`;
+    }).join("") || `<p class="subtle">${state.items.length ? "No saved novels match your search." : "Your library is empty."}</p>`;
+    bindCoverFallbacks(results);
+    results.scrollTop = offset;
+    more.hidden = matching.length <= limit;
+    updateButton();
+  }
+
+  page.refreshPicker = drawPicker;
+  function setOpen(open) {
+    form.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    if (open) {
+      drawPicker();
+      search.focus({ preventScroll: true });
+    }
+  }
+
+  toggle.addEventListener("click", () => setOpen(form.hidden));
+  search.addEventListener("input", () => {
+    limit = pageSize;
+    results.scrollTop = 0;
+    drawPicker();
+  });
+  more.addEventListener("click", () => {
+    limit += pageSize;
+    drawPicker();
+  });
+  results.addEventListener("change", ({ target }) => {
+    if (!target.matches('input[type="checkbox"]')) return;
+    const id = Number(target.value);
+    if (target.checked) selected.add(id); else selected.delete(id);
+    updateButton();
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (saving || !selected.size) return;
+    const ids = [...selected];
+    saving = true;
+    updateButton();
+    feedback.textContent = "";
+    feedback.dataset.state = "";
+    try {
+      const { added } = await request(`${endpoint}/items`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ novel_ids: ids }),
+      });
+      const updated = await request(endpoint);
+      if (collectionPage !== page) return;
+      ids.forEach((id) => selected.delete(id));
+      updateCollectionBooks(updated);
+      if (!selected.size && !form.hidden) {
+        setOpen(false);
+        if (!$("#collection-gallery").hidden) toggle.focus({ preventScroll: true });
+      }
+      feedback.textContent = added ? `${added} ${added === 1 ? "novel" : "novels"} added.` : "The selected novels were already added.";
+    } catch (error) {
+      feedback.textContent = error.message;
+      feedback.dataset.state = "error";
+    } finally {
+      saving = false;
+      updateButton();
+    }
+  });
 }
 
 async function openReaderProfile(username) {
-  openModal("collection-modal");
-  const target = $("#collection-detail");
+  closeBookMenu();
+  openModal("reader-profile-modal");
+  const target = $("#reader-profile-detail");
+  target.parentElement.scrollTop = 0;
   target.innerHTML = '<div class="skeleton wide"></div>';
+  const loading = target.firstElementChild;
   try {
     const data = await request(`/profiles/${encodeURIComponent(username)}`);
+    if (!loading.isConnected || !$("#reader-profile-modal").classList.contains("open")) return;
     target.innerHTML = `<p class="eyebrow">Reader profile</p><h2>${escapeHTML(data.username)}</h2><p class="subtle">${data.library_count} saved novels</p><div class="taste-tags">${data.favorite_tags.map((tag) => `<span>${escapeHTML(tag)}</span>`).join("")}</div><h3>S-tier favourites</h3><div class="collection-detail-grid">${data.favorites.length ? data.favorites.map((book) => `<article class="collection-detail-book">${coverMarkup(book)}<strong>${escapeHTML(book.title)}</strong></article>`).join("") : '<div class="empty">No confirmed public favourites yet.</div>'}</div>`;
     bindCoverFallbacks(target);
-  } catch (error) { target.innerHTML = `<div class="empty">${escapeHTML(error.message)}</div>`; }
+  } catch (error) {
+    if (loading.isConnected) target.innerHTML = `<div class="empty">${escapeHTML(error.message)}</div>`;
+  }
 }
 
-async function submitNovelRequest() {
+const REQUEST_STATUSES = { open: "Open", collecting: "Collecting", resolved: "Resolved", declined: "Declined" };
+let olderRequestsCursor;
+let requestHistoryVersion = 0;
+
+async function loadNovelRequests(older = false) {
+  const version = ++requestHistoryVersion;
+  const query = state.scopedQueries.requests || "";
+  const list = $("#request-history-list");
+  const feedback = $("#request-history-state");
+  const button = $("#older-novel-requests");
+  $("#request-history-signin").hidden = Boolean(state.user);
+  if (!older) {
+    list.replaceChildren();
+    olderRequestsCursor = null;
+    button.hidden = true;
+  }
+  feedback.textContent = "";
+  if (!state.user) {
+    list.removeAttribute("aria-busy");
+    return;
+  }
+  const params = new URLSearchParams({ q: query });
+  if (older && olderRequestsCursor) params.set("before", olderRequestsCursor);
+  button.disabled = true;
+  list.setAttribute("aria-busy", "true");
+  if (!older) feedback.textContent = "Loading requests…";
+  try {
+    const { requests, next_before } = await request(`/requests?${params}`);
+    if (version !== requestHistoryVersion) return;
+    list.insertAdjacentHTML("beforeend", requests.map(({ query: title, username, status, created_at }) => `
+      <li><div><strong>${escapeHTML(title)}</strong><small>Requested by ${escapeHTML(username)}</small></div>
+        <div class="request-history-meta"><span>${escapeHTML(REQUEST_STATUSES[status] || status)}</span>${discussionTime(created_at)}</div></li>`).join(""));
+    olderRequestsCursor = next_before;
+    button.hidden = !next_before;
+    feedback.textContent = list.childElementCount ? "" : query ? "No matching requests." : "No novels requested yet.";
+  } catch (error) {
+    if (version === requestHistoryVersion) feedback.textContent = error.message;
+  } finally {
+    if (version === requestHistoryVersion) {
+      button.disabled = false;
+      list.removeAttribute("aria-busy");
+    }
+  }
+}
+
+async function submitNovelRequest(event) {
+  event.preventDefault();
   const title = $("#request-title").value.trim();
   if (!title) return $("#request-title").focus();
   if (!state.user) return openLogin();
+  const form = event.currentTarget;
+  const button = $('button[type="submit"]', form);
+  const feedback = $("#novel-request-feedback");
+  if (button.disabled) return;
+  button.disabled = true;
+  feedback.textContent = "";
+  feedback.dataset.state = "";
   try {
-    await request("/requests", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: title, note: "Requested from Community" }) });
-    $("#request-title").value = "";
-    setNotice("Catalogue request sent.");
-  } catch (error) { setNotice(error.message, true); }
+    await request("/requests", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: title }),
+    });
+    if ($("#request-title").value.trim() === title) form.reset();
+    feedback.textContent = "Request sent.";
+    state.scopedQueries.requests = "";
+    if (currentView() === "community" && state.communityPanel === "requests") syncScopedSearch("community");
+    loadNovelRequests();
+  } catch (error) {
+    feedback.dataset.state = "error";
+    feedback.textContent = error.message;
+  } finally { button.disabled = false; }
 }
 
 async function refreshJobs() {
@@ -1155,7 +2389,6 @@ function closeModal(id) {
   modal.classList.remove("open");
   modal.setAttribute("aria-hidden", "true");
   if (id === "recovery-modal") $("#recovery-code").textContent = "";
-  if (id === "collection-modal" && menuState.host?.id === "collection-detail") closeBookMenu();
 }
 
 function setAuthMessage(message, isError = false) {
@@ -1211,19 +2444,27 @@ function clearSession() {
   state.token = "";
   setLibrary();
   state.cabinetOpen = false;
+  state.scopedQueries = {};
+  state.collections = [];
+  state.discussions = [];
   state.activeStatus = "all";
   state.reviewSuggestions = false;
+  state.reviewBookId = null;
   state.catalogueTags = [];
   state.selectedTags.clear();
   updateSelectedTags();
   invalidateCatalogue();
   localStorage.removeItem("novellist-token");
   syncReaderMenu();
+  syncScopedSearch(document.body.dataset.view);
   applyBookZoom();
   drawLibrary();
   drawTierboard();
   renderAnalytics();
   renderAccount();
+  renderCommunity();
+  if (currentView() === "collection") renderCollectionPage();
+  loadNovelRequests();
   loadTags();
   if (state.currentQuery) runSearch(true); else loadCatalogue(true);
 }
@@ -1267,7 +2508,6 @@ function syncReaderMenu() {
   menu.hidden = !state.user;
   if (menu.hidden) menu.open = false;
   $("#auth").hidden = Boolean(state.user);
-  $("#theme").hidden = Boolean(state.user);
   $("#reader-menu-user").textContent = state.user?.username || "";
   $("#admin").hidden = state.user?.role !== "admin";
   $("#admin-nav").hidden = state.user?.role !== "admin";
@@ -1279,7 +2519,11 @@ function updateAccountUI() {
   applyBookZoom();
   renderAccount();
   renderAnalytics();
-  renderCommunity();
+  if (document.body.dataset.view === "community") {
+    renderCommunity();
+    if (state.communityPanel === "requests") loadNovelRequests();
+  }
+  if (document.body.dataset.view === "collection") renderCollectionPage();
   if (state.user?.role === "admin") refreshJobs();
 }
 
@@ -1333,7 +2577,7 @@ function bindStaticEvents() {
   $("#close-login").addEventListener("click", () => closeModal("login-modal"));
   $("#close-reset").addEventListener("click", () => closeModal("reset-modal"));
   $("#close-recovery").addEventListener("click", () => { $("#recovery-code").textContent = ""; closeModal("recovery-modal"); });
-  $("#close-collection").addEventListener("click", () => closeModal("collection-modal"));
+  $("#close-reader-profile").addEventListener("click", () => closeModal("reader-profile-modal"));
   $$(".modal").forEach((modal) => modal.addEventListener("click", (event) => { if (event.target === modal) closeModal(modal.id); }));
   document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !event.defaultPrevented) $$(".modal.open").forEach((modal) => closeModal(modal.id)); });
   $("#login-form").addEventListener("submit", (event) => { event.preventDefault(); authenticate(false); });
@@ -1349,8 +2593,8 @@ function bindStaticEvents() {
   $("#account-summary").addEventListener("click", (event) => {
     const action = event.target.closest("[data-profile-action]")?.dataset.profileAction;
     if (action === "public" && state.user) openReaderProfile(state.user.username);
-    if (action === "logout") signOut();
   });
+  $("#reader-signout").addEventListener("click", signOut);
   document.addEventListener("pointerdown", (event) => {
     const readerMenu = $("#reader-menu");
     if (readerMenu.open && !readerMenu.contains(event.target)) readerMenu.open = false;
@@ -1362,14 +2606,33 @@ function bindStaticEvents() {
   });
   $("#rotate-recovery").addEventListener("click", rotateRecoveryCode);
   $("#collection-form").addEventListener("submit", createSharedCollection);
-  $("#request-novel").addEventListener("click", submitNovelRequest);
+  $("#discussion-topic-form").addEventListener("submit", createDiscussion);
+  $("#community-tabs").addEventListener("click", (event) => {
+    const tab = event.target.closest("[data-community-panel]");
+    if (tab) selectCommunityPanel(tab.dataset.communityPanel);
+  });
+  $("#community-tabs").addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const panel = event.key === "Home" ? "collections" : event.key === "End" ? "requests"
+      : state.communityPanel === "collections" ? "requests" : "collections";
+    selectCommunityPanel(panel, true);
+  });
+  $("#community").addEventListener("click", (event) => {
+    const action = event.target.closest("[data-follow-collection], [data-reader]");
+    if (!action) return;
+    if (action.dataset.followCollection) followCollection(Number(action.dataset.followCollection), action.getAttribute("aria-pressed") !== "true");
+    if (action.dataset.reader) openReaderProfile(action.dataset.reader);
+  });
+  $("#novel-request-form").addEventListener("submit", submitNovelRequest);
+  $("#older-novel-requests").addEventListener("click", () => loadNovelRequests(true));
+  $("#request-history-signin").addEventListener("click", openLogin);
   $("#scrape-form").addEventListener("submit", startScrape);
   $("#custom-scrape-form").addEventListener("submit", startCustomScrape);
   $("#catalogue-editor").addEventListener("submit", saveCatalogueRecord);
   $("#editor-reset").addEventListener("click", resetBookEditor);
   $("#direct-form").addEventListener("submit", startDirectDiscovery);
-  $("#search").addEventListener("click", () => runSearch(true));
-  $("#query").addEventListener("keydown", (event) => { if (event.key === "Enter") runSearch(true); });
+  bindScopedSearch();
   $("#open-filters").addEventListener("click", () => {
     const panel = $("#tag-dialog");
     if (panel.open) return closeFilters(true);
@@ -1379,7 +2642,6 @@ function bindStaticEvents() {
     renderTagCloud();
     $("#tag-query").focus({ preventScroll: true });
   });
-  $("#close-filters").addEventListener("click", () => closeFilters(true));
   document.addEventListener("pointerdown", (event) => {
     if ($("#tag-dialog").open && !event.target.closest("#tag-dialog,#open-filters")) closeFilters();
   });
@@ -1389,11 +2651,18 @@ function bindStaticEvents() {
   window.addEventListener("resize", positionFilters);
   window.addEventListener("scroll", positionFilters, { passive: true });
   $("#tag-query").addEventListener("input", renderTagCloud);
-  $("#clear-tags").addEventListener("click", () => { state.selectedTags.clear(); updateSelectedTags(); state.currentQuery ? runSearch(true) : loadCatalogue(true); });
+  $("#clear-tags").addEventListener("click", () => {
+    const hadTags = state.selectedTags.size > 0;
+    state.selectedTags.clear();
+    $("#tag-query").value = "";
+    renderTagCloud();
+    if (hadTags) state.currentQuery ? runSearch(true) : loadCatalogue(true);
+    $("#tag-query").focus({ preventScroll: true });
+  });
   $("#load-more").addEventListener("click", loadNextPage);
   new IntersectionObserver((entries) => {
-    if (entries[0].isIntersecting && currentView() === "discover") loadNextPage();
-  }, { rootMargin: "500px" }).observe($("#scroll-sentinel"));
+    if (entries.some((entry) => entry.isIntersecting) && !(state.currentQuery && state.bookLayout === "grid")) loadVisibleCataloguePage();
+  }, { rootMargin: `${CATALOGUE_PREFETCH_DISTANCE}px` }).observe($("#scroll-sentinel"));
 }
 
 async function bootstrap() {

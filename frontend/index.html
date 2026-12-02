@@ -12,7 +12,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <title>novelist | Discover and rank novels</title>
   <link rel="icon" href="/favicon.svg?v=4" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=6">
+  <link rel="stylesheet" href="/styles.css?v=15">
   <script type="application/ld+json">
   {"@context":"https://schema.org","@type":"FAQPage","mainEntity":[
     {"@type":"Question","name":"How are novels ranked?","acceptedAnswer":{"@type":"Answer","text":"New saves receive a tentative tier based on ratings, direct placements, matching tags, and reading state. Rating, moving, or confirming a title updates future suggestions."}},
@@ -28,7 +28,10 @@
       <div class="header-top">
         <a class="brand" href="#discover" aria-label="novelist home"><img class="brand-mark" src="/favicon.svg?v=4" width="32" height="32" alt=""><span class="wordmark">nove<span>list</span></span></a>
         <div class="header-actions">
-          <button id="theme" data-theme-toggle class="icon-button" type="button" aria-label="Toggle colour theme">Dark</button>
+          <button id="theme" class="icon-button theme-toggle" type="button" aria-label="Switch to dark mode">
+            <svg class="theme-day" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12.5c3.1-.5 6.1.2 9.5 2.5 3.4-2.3 6.4-3 9.5-2.5v7c-3.1-.5-6.1.2-9.5 2.5-3.4-2.3-6.4-3-9.5-2.5zm9.5 2.5v7M8 10a4 4 0 1 1 8 0M12 2v1M5 5l1 1m13-1-1 1"/></svg>
+            <svg class="theme-night" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 13.5c3.1-.5 6.1.2 9.5 2.5 3.4-2.3 6.4-3 9.5-2.5v6c-3.1-.5-6.1.2-9.5 2.5-3.4-2.3-6.4-3-9.5-2.5zm9.5 2.5v6M10 2h4l3 6H7zm2 6v4m-3.5 0h7"/></svg>
+          </button>
           <button id="auth" class="outline-button" type="button">Sign in</button>
           <details id="reader-menu" class="reader-menu" hidden>
             <summary class="outline-button"><svg class="book-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><use href="/book-icons.svg?v=2#CircleUserRound"></use></svg><span id="reader-menu-user"></span></summary>
@@ -37,7 +40,7 @@
               <a href="#analytics" data-nav="analytics">Analytics</a>
               <a href="#models" data-nav="models">Help</a>
               <a href="#admin" data-nav="admin" id="admin-nav" hidden>Catalogue admin</a>
-              <button id="reader-theme" data-theme-toggle type="button">Dark appearance</button>
+              <button id="reader-signout" type="button">Sign out</button>
             </div>
           </details>
         </div>
@@ -62,27 +65,40 @@
           </a>
           <span class="nav-indicator" aria-hidden="true"></span>
         </nav>
-        <div id="header-zoom" class="book-zoom" role="group" aria-label="Book zoom">
-          <button type="button" data-zoom-step="-1" aria-label="Zoom out">−</button>
-          <div class="zoom-track">
-            <label for="header-zoom-slider" class="sr-only">Book zoom</label>
-            <input id="header-zoom-slider" type="range" min="70" max="160" step="5" value="100">
+        <div class="header-view-controls">
+          <div id="catalogue-mode" class="segmented" role="group" aria-label="Discover navigation" hidden>
+            <button type="button" data-catalogue-mode="scroll" aria-controls="results">Scroll</button>
+            <button type="button" data-catalogue-mode="pages" aria-controls="results">Pages</button>
           </div>
-          <button type="button" data-zoom-step="1" aria-label="Zoom in">+</button>
-          <output aria-hidden="true" for="header-zoom-slider">100%</output>
+          <div id="book-layout" class="segmented" role="group" aria-label="Book view" hidden>
+            <button data-layout-choice="shelf" type="button" aria-label="Shelf" title="Shelf"><svg class="book-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/book-icons.svg?v=4#LibraryBig"></use></svg></button>
+            <button data-layout-choice="grid" type="button" aria-label="Covers" title="Covers"><svg class="book-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/book-icons.svg?v=4#LayoutCovers"></use></svg></button>
+            <button data-layout-choice="list" type="button" aria-label="List" title="List"><svg class="book-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/book-icons.svg?v=4#LayoutList"></use></svg></button>
+            <button data-layout-choice="dense" type="button" aria-label="Compact" title="Compact"><svg class="book-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/book-icons.svg?v=4#LayoutCompact"></use></svg></button>
+          </div>
+          <div id="header-zoom" class="book-zoom" role="group" aria-label="Book zoom">
+            <button type="button" data-zoom-step="-1" aria-label="Zoom out">−</button>
+            <div class="zoom-track">
+              <label for="header-zoom-slider" class="sr-only">Book zoom</label>
+              <input id="header-zoom-slider" type="range" min="70" max="160" step="5" value="100">
+            </div>
+            <button type="button" data-zoom-step="1" aria-label="Zoom in">+</button>
+            <output aria-hidden="true" for="header-zoom-slider">100%</output>
+          </div>
         </div>
       </div>
-      <div id="discover-search" class="search-bar">
-        <div class="search-field" role="search">
-          <label class="search-input"><span class="sr-only">Search catalogue</span><input id="query" type="search" autocomplete="off" placeholder="Title or story idea"></label>
-          <button id="search" class="primary-button" type="button">Search</button>
+      <form id="discover-search" class="search-bar" role="search" aria-label="Search catalogue">
+        <div class="search-field">
+          <label class="search-input"><span id="search-label" class="sr-only">Search catalogue</span><input id="query" type="search" role="combobox" aria-autocomplete="list" aria-controls="search-suggestions" aria-expanded="false" autocomplete="off" maxlength="300" placeholder="Title or story idea"></label>
+          <button id="search" class="primary-button" type="submit">Search</button>
+          <div id="search-suggestions" class="search-suggestions" role="listbox" aria-label="Search suggestions" hidden></div>
         </div>
         <button id="open-filters" class="outline-button" type="button" aria-haspopup="dialog" aria-controls="tag-dialog" aria-expanded="false">
           <svg class="book-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><use href="/book-icons.svg#SlidersHorizontal"></use></svg>
           Filters <span id="filter-count"></span>
         </button>
         <label class="sort-control" id="browse-sort">Sort<select id="result-sort"><option value="recent">Newest</option><option value="title">Title A to Z</option><option value="random">Shuffle</option></select></label>
-      </div>
+      </form>
     </div>
   </header>
 
@@ -90,55 +106,39 @@
     <div id="notice" class="notice" role="status" aria-live="polite"></div>
 
     <div id="route-stage" class="route-stage">
-    <section id="discover" class="view active" data-title="Discover novels">
-      <div class="results-toolbar">
-        <div><h1 id="results-title">Discover</h1><p id="results-count" class="subtle"></p></div>
-        <div class="toolbar-controls">
-          <div class="display-controls">
-            <div id="result-view" class="segmented" role="group" aria-label="Result layout">
-              <button data-result-layout="shelf" type="button">Shelf</button>
-              <button data-result-layout="grid" type="button">Covers</button>
-              <button data-result-layout="list" type="button">List</button>
-              <button data-result-layout="dense" type="button">Compact</button>
-            </div>
-          </div>
-        </div>
+    <section id="discover" class="view active" aria-label="Discover novels">
+      <div class="discover-results-tools">
+        <p id="results-count" class="subtle" role="status"></p>
+        <nav class="catalogue-pages" aria-label="Catalogue pages" hidden>
+          <button class="outline-button" type="button" data-catalogue-step="-1" aria-controls="results">Previous</button>
+          <span class="catalogue-page-number" tabindex="-1">Page 1</span>
+          <button class="outline-button" type="button" data-catalogue-step="1" aria-controls="results">Next</button>
+        </nav>
       </div>
       <div id="selected-tags" class="selected-tags" aria-label="Selected tag filters"></div>
       <div id="demo-banner" class="demo-banner" hidden>Fictional demonstration catalogue</div>
       <div id="preview-banner" class="preview-banner" hidden><p id="preview-copy"></p><button id="preview-signin" class="text-button" type="button">Sign in for the full catalogue</button></div>
       <div id="results" class="book-collection discovery-books" aria-live="polite"><div class="skeleton-grid"><div></div><div></div><div></div></div></div>
-      <div class="pagination"><button id="load-more" class="outline-button" type="button" hidden>Load more</button><span id="catalogue-end" class="subtle"></span></div>
+      <div class="pagination"><button id="load-more" class="outline-button" type="button" hidden>Retry loading</button><span id="catalogue-paging-status" class="subtle" role="status"></span><span id="catalogue-end" class="subtle"></span></div>
+      <nav class="catalogue-pages catalogue-pages-bottom" aria-label="Catalogue pages at end of results" hidden>
+        <button class="outline-button" type="button" data-catalogue-step="-1" aria-controls="results">Previous</button>
+        <span class="catalogue-page-number">Page 1</span>
+        <button class="outline-button" type="button" data-catalogue-step="1" aria-controls="results">Next</button>
+      </nav>
       <div id="scroll-sentinel" aria-hidden="true"></div>
     </section>
 
-    <section id="library" class="view" data-title="Your library">
-      <div class="section-heading"><h1>Library</h1></div>
+    <section id="library" class="view" aria-label="Your library">
       <div id="library-toolbar" class="library-toolbar" hidden>
         <div id="filters" class="library-filters" aria-label="Library status filter"></div>
-        <div id="library-display" class="display-controls">
-          <div id="library-view" class="segmented" role="group" aria-label="Library display">
-            <button data-library-layout="shelf" type="button">Shelf</button>
-            <button data-library-layout="grid" type="button">Covers</button>
-            <button data-library-layout="list" type="button">List</button>
-          </div>
-        </div>
       </div>
       <div id="books" class="book-collection"><div class="empty">Sign in to view your library.</div></div>
     </section>
 
-    <section id="tiers" class="view" data-title="Your tier list">
-      <div class="section-heading">
-        <h1>Tier list</h1>
-        <div class="display-controls">
-          <div id="tier-view" class="segmented" role="group" aria-label="Tier list display">
-            <button data-display="shelf" type="button">Shelf</button>
-            <button data-display="grid" type="button">Covers</button>
-            <button data-display="list" type="button">List</button>
-          </div>
-        </div>
+    <section id="tiers" class="view" aria-label="Your tier list">
+      <div class="tier-toolbar">
+        <button id="review-suggestions" class="text-button" type="button" aria-pressed="false" hidden></button>
       </div>
-      <button id="review-suggestions" class="text-button" type="button" aria-pressed="false" hidden></button>
       <div id="tierboard" class="book-collection"><div class="empty">Sign in to arrange your tier list.</div></div>
     </section>
 
@@ -175,24 +175,95 @@
       <div id="analytics-content"><div class="empty">Sign in to view reader analytics.</div></div>
     </section>
 
-    <section id="community" class="view" data-title="Community collections">
-      <div class="section-heading"><h1>Community</h1></div>
+    <section id="community" class="view" aria-label="Community">
       <div class="community-tools">
-        <details><summary>Create a collection</summary>
-          <form id="collection-form" class="form-panel">
-            <label>Name<input id="collection-name" required maxlength="80" placeholder="Nostalgia"></label>
-            <label>Description<textarea id="collection-description" maxlength="500" rows="2"></textarea></label>
-            <button class="primary-button" type="submit">Create collection</button>
-          </form>
-        </details>
-        <details><summary>Request a novel</summary>
-          <div class="form-panel">
-            <label>Title<input id="request-title" maxlength="300"></label>
-            <button id="request-novel" class="outline-button" type="button">Send request</button>
-          </div>
-        </details>
+        <div id="community-tabs" class="segmented" role="tablist" aria-label="Community views">
+          <button id="community-collections-tab" type="button" role="tab" data-community-panel="collections" aria-selected="true" aria-controls="collections-panel">Collections</button>
+          <button id="community-requests-tab" type="button" role="tab" data-community-panel="requests" aria-selected="false" aria-controls="novel-requests-panel" tabindex="-1">Novel requests</button>
+        </div>
+        <div id="community-actions">
+          <a class="outline-button create-collection-link" href="#new-collection">
+            <svg class="book-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            New collection
+          </a>
+        </div>
       </div>
-      <div id="shared-collections" class="collection-list"><div class="skeleton wide"></div></div>
+      <div id="collections-panel" class="community-workspace" role="tabpanel" aria-labelledby="community-collections-tab">
+        <div id="shared-collections" class="collection-list"><div class="skeleton wide"></div></div>
+        <aside class="community-sidebar" aria-label="Community activity">
+          <section class="discussion-preview" aria-labelledby="discussion-heading">
+            <header class="community-sidebar-heading">
+              <h2 id="discussion-heading">Recent discussion</h2>
+              <a class="text-link" href="#new-discussion">Start a discussion</a>
+            </header>
+            <div id="discussion-highlights"></div>
+          </section>
+        </aside>
+      </div>
+      <section id="novel-requests-panel" role="tabpanel" aria-labelledby="community-requests-tab" hidden>
+        <form id="novel-request-form" class="form-panel novel-request-form">
+          <label>Request a novel<input id="request-title" required maxlength="300" placeholder="Novel title" aria-describedby="request-visibility"></label>
+          <button class="primary-button" type="submit">Send request</button>
+          <p id="request-visibility">Signed-in readers can see your request and username.</p>
+          <p id="novel-request-feedback" class="form-message" role="status"></p>
+        </form>
+        <div class="request-history">
+          <h2>Previous requests</h2>
+          <div id="request-history-state" class="subtle" role="status"></div>
+          <button id="request-history-signin" class="outline-button" type="button" hidden>Sign in to view requests</button>
+          <ul id="request-history-list" class="request-history-list"></ul>
+          <button id="older-novel-requests" class="outline-button" type="button" hidden>Load older requests</button>
+        </div>
+      </section>
+    </section>
+
+    <section id="collection" class="view" aria-label="Collection">
+      <a class="text-link community-back" href="#community">← Collections</a>
+      <div class="community-workspace collection-page">
+        <div id="collection-detail"></div>
+        <aside id="related-collections" class="discussion-preview" aria-label="Related collections" hidden></aside>
+      </div>
+    </section>
+
+    <section id="new-discussion" class="view" aria-labelledby="new-discussion-heading">
+      <div class="collection-creation">
+        <a class="text-link" href="#community">← Community</a>
+        <h1 id="new-discussion-heading" tabindex="-1">Start a discussion</h1>
+        <form id="discussion-topic-form" class="form-panel">
+          <label>Title<input name="title" required maxlength="120"></label>
+          <label>Message<textarea name="body" required maxlength="2000" rows="4"></textarea></label>
+          <div class="collection-creation-actions">
+            <p class="form-message" role="status"></p>
+            <button class="primary-button" type="submit">Post discussion</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section id="discussion" class="view" aria-label="Discussion">
+      <div class="discussion-page">
+        <a class="text-link community-back" href="#community">← Community</a>
+        <div id="discussion-detail"></div>
+      </div>
+    </section>
+
+    <section id="new-collection" class="view" aria-labelledby="new-collection-heading">
+      <div class="collection-creation">
+        <a class="text-link" href="#community">← Collections</a>
+        <h1 id="new-collection-heading" tabindex="-1">Create a collection</h1>
+        <form id="collection-form" class="form-panel">
+          <label>Name<input id="collection-name" name="name" required maxlength="80" placeholder="Nostalgia"></label>
+          <label>Description<textarea name="description" maxlength="500" rows="3"></textarea></label>
+          <div class="collection-creation-actions">
+            <p class="form-message" role="status"></p>
+            <button class="primary-button" type="submit">Create collection</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section id="favorites" class="view" aria-label="My favorites">
+      <div id="owner-favorites" class="book-collection"></div>
     </section>
 
     <section id="account" class="view" data-title="Reader profile">
@@ -228,27 +299,26 @@
     </div>
   </main>
 
-  <footer class="site-footer"><a class="brand" href="#discover">nove<span>list</span></a><nav><a href="#discover">Discover</a><a href="#library">Library</a><a href="#tiers">Tier list</a><a href="#models">What is it?</a><a href="#analytics">Analytics</a><a href="#community">Community</a><a href="#account">Profile</a><a href="#faq">FAQ</a></nav><p>Reading data stays with this service.</p></footer>
+  <footer class="site-footer"><p class="footer-motto">Books are windows</p><nav aria-label="Footer"><a href="https://tarunb.me/">My site</a><a href="#favorites">My favorites</a><a href="https://github.com/TarunB-Git">GitHub</a><a href="#models">Help</a><a href="#faq">FAQ</a></nav><p>... Into whole new worlds!</p></footer>
 
   <div id="login-modal" class="modal" aria-hidden="true"><form id="login-form" class="modal-panel"><button id="close-login" type="button" class="modal-close" aria-label="Close">×</button><p class="eyebrow">Your novelist</p><h2>Sign in or create an account</h2><p id="auth-message" class="form-message" role="status"></p><label>Username<input id="username" required minlength="3" maxlength="32" autocomplete="username"></label><label>Password<input id="password" required maxlength="256" type="password" autocomplete="current-password"></label><button id="sign-in" class="primary-button" type="submit">Sign in</button><button id="register" class="outline-button" type="button">Create account</button><button id="open-reset" class="text-button" type="button">Forgot password?</button></form></div>
   <div id="reset-modal" class="modal" aria-hidden="true"><form id="reset-form" class="modal-panel"><button id="close-reset" type="button" class="modal-close" aria-label="Close">×</button><p class="eyebrow">Account recovery</p><h2>Reset password</h2><p id="reset-message" class="form-message" role="status">Use the recovery code issued when the account was created or last rotated.</p><label>Username<input id="reset-username" required minlength="3" maxlength="32" autocomplete="username"></label><label>Recovery code<input id="reset-code" required minlength="16" maxlength="128" autocomplete="off"></label><label>New password<input id="reset-password" required minlength="10" maxlength="256" type="password" autocomplete="new-password"></label><button class="primary-button" type="submit">Reset password</button></form></div>
   <div id="recovery-modal" class="modal" aria-hidden="true"><div class="modal-panel"><button id="close-recovery" type="button" class="modal-close" aria-label="Close">×</button><p class="eyebrow">One-time recovery</p><h2>Save this code</h2><p id="recovery-lead" class="subtle"></p><code id="recovery-code" class="recovery-code"></code><button id="copy-recovery" class="outline-button" type="button">Copy code</button></div></div>
-  <div id="collection-modal" class="modal" aria-hidden="true"><div class="modal-panel collection-detail"><button id="close-collection" type="button" class="modal-close" aria-label="Close">×</button><div id="collection-detail"></div></div></div>
+  <div id="reader-profile-modal" class="modal" aria-hidden="true"><div class="modal-panel reader-profile-detail"><button id="close-reader-profile" type="button" class="modal-close" aria-label="Close">×</button><div id="reader-profile-detail"></div></div></div>
 
   <dialog id="tag-dialog" class="filter-dialog" aria-label="Filter by tags">
     <div class="filter-heading">
       <input id="tag-query" type="search" aria-label="Find a tag" placeholder="Find a tag" maxlength="80">
-      <button id="close-filters" class="icon-button" type="button" aria-label="Close filters">×</button>
+      <button id="clear-tags" class="icon-button" type="button" aria-label="Clear all tags" title="Clear all tags">×</button>
     </div>
     <p id="tag-summary" class="subtle" role="status"></p>
     <div id="tag-cloud" class="tag-cloud" aria-label="Tags"><span class="subtle">Loading tags</span></div>
-    <button id="clear-tags" class="text-button" type="button">Clear tags</button>
   </dialog>
   <aside id="book-popover" class="book-popover" aria-label="Book actions" hidden>
     <div class="book-menu-rail" role="group" aria-label="Book actions"></div>
     <div class="book-menu-body" id="book-menu-body" role="region" aria-label="Book actions" hidden></div>
   </aside>
-  <script src="/bookshelf.js?v=5" defer></script>
-  <script src="/app.js?v=8" defer></script>
+  <script src="/bookshelf.js?v=10" defer></script>
+  <script src="/app.js?v=17" defer></script>
 </body>
 </html>

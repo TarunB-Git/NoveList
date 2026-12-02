@@ -259,12 +259,36 @@ class CoreTests(unittest.TestCase):
             )
             self.assertEqual(account.status_code, 200)
             headers = {"Authorization": f"Bearer {account.json()['token']}"}
+            community.request_novel(1, "First requested novel", "Private catalogue note")
+            for number in range(29):
+                community.request_novel(1, f"Previous request {number}", "")
+            novel_request = client.post("/requests", json={"query": "Dragon sequel"}, headers=headers)
+            self.assertEqual(novel_request.status_code, 200)
+            self.assertEqual(client.get("/requests").status_code, 401)
+            history = client.get("/requests", headers=headers).json()
+            self.assertEqual(len(history["requests"]), 30)
+            self.assertEqual(
+                [(row["query"], row["username"]) for row in history["requests"][:1]],
+                [("Dragon sequel", "reader_api")],
+            )
+            earlier = client.get("/requests", params={"before": history["next_before"]}, headers=headers).json()
+            self.assertEqual([row["query"] for row in earlier["requests"]], ["First requested novel"])
+            self.assertEqual(set(earlier["requests"][0]), {"query", "username", "status", "created_at"})
+            self.assertIsNone(earlier["next_before"])
+            found = client.get("/requests", params={"q": "reader_api"}, headers=headers).json()
+            self.assertEqual(found["requests"], history["requests"][:1])
             saved = client.put(
                 "/collection/7", json={"status": "reading", "rating": 5},
                 headers=headers,
             )
             self.assertEqual(saved.status_code, 200)
             self.assertEqual(saved.json()["tier"], "S")
+            owner_book = {**novel, "id": 8, "title": "Owner favorite"}
+            collection.save_item(1, owner_book, "reading", tier="S")
+            collection.save_item(1, {**novel, "id": 9}, "reading", tier="A")
+            for viewer in ({}, headers):
+                favorites = client.get("/favorites", headers=viewer).json()["items"]
+                self.assertEqual([book["novel_id"] for book in favorites], [8])
             library = client.get("/collection", headers=headers)
             self.assertEqual(library.json()["items"][0]["title"], "Dragon Road")
             self.assertFalse(library.json()["trash_unlocked"])
@@ -290,6 +314,49 @@ class CoreTests(unittest.TestCase):
             shared_path = f"/shared-collections/{shared['id']}"
             self.assertEqual(client.post(f"{shared_path}/items", json={"novel_id": 7}, headers=headers).status_code, 200)
             self.assertEqual(client.get(shared_path, headers=headers).json()["items"][0]["tier"], "C")
+            public = client.get("/shared-collections").json()["collections"]
+            self.assertEqual([book["novel_id"] for book in public[0]["books"]], [7])
+            reader_id = account.json()["user"]["id"]
+            for number in (10, 11):
+                collection.save_item(reader_id, {**novel, "id": number}, "reading", tier="A")
+            shared_items = f"{shared_path}/items"
+            self.assertEqual(client.post(shared_items, json={"novel_ids": [10, 8]}, headers=headers).status_code, 404)
+            self.assertEqual([book["novel_id"] for book in client.get(shared_path, headers=headers).json()["items"]], [7])
+            added = client.post(shared_items, json={"novel_ids": [10, 11, 10]}, headers=headers)
+            self.assertEqual(added.json()["added"], 2)
+            self.assertEqual(client.put(f"{shared_items}/10/move", json={"tier": "S", "ordered_novel_ids": [10]}, headers=headers).status_code, 200)
+            self.assertEqual(client.post(shared_items, json={"novel_ids": [10, 11]}, headers=headers).json()["added"], 0)
+            shared_books = client.get(shared_path, headers=headers).json()["items"]
+            self.assertEqual({book["novel_id"]: book["tier"] for book in shared_books}, {7: "C", 10: "S", 11: "A"})
+            self.assertEqual([book["novel_id"] for book in client.get(shared_path).json()["items"]], [7])
+            for number in (10, 11):
+                self.assertEqual(client.delete(f"/collection/{number}", headers=headers).status_code, 204)
+            for body in ("First public comment", "Latest public comment"):
+                reply = client.post(f"{shared_path}/comments", json={"body": body}, headers=headers)
+                self.assertEqual(reply.status_code, 200)
+            private = client.post(
+                "/shared-collections", json={"name": "Private reading group", "visibility": "private"}, headers=headers
+            ).json()
+            private_comments = f"/shared-collections/{private['id']}/comments"
+            self.assertEqual(client.post(private_comments, json={"body": "Private comment"}, headers=headers).status_code, 200)
+            self.assertEqual(client.get(private_comments).status_code, 403)
+            self.assertEqual(len(client.get(private_comments, headers=headers).json()["comments"]), 1)
+            for viewer in ({}, headers):
+                discussion = client.get("/shared-collections", headers=viewer).json()["discussion"]
+                self.assertEqual([(entry["body"], entry["comment_count"]) for entry in discussion], [("Latest public comment", 2)])
+            topic = {"title": "First discussion", "body": "Where should I start?"}
+            self.assertEqual(client.post("/discussions", json=topic).status_code, 401)
+            created = client.post("/discussions", json=topic, headers=headers)
+            self.assertEqual(created.status_code, 201)
+            thread = f"/discussions/{created.json()['id']}"
+            self.assertEqual(client.get(thread).json()["replies"], [])
+            self.assertEqual(client.post(f"{thread}/replies", json={"body": "   "}, headers=headers).status_code, 422)
+            reply = client.post(f"{thread}/replies", json={"body": "Start at the beginning."}, headers=headers)
+            self.assertEqual(reply.status_code, 201)
+            self.assertEqual(client.get(thread).json()["replies"][0]["body"], "Start at the beginning.")
+            activity = client.get("/shared-collections").json()["discussion"]
+            matching = next(entry for entry in activity if entry["thread_id"] == created.json()["id"])
+            self.assertEqual((matching["name"], matching["comment_count"]), (topic["title"], 1))
             self.assertEqual(client.put(f"{shared_path}/items/7/move", json={"tier": "trash", "ordered_novel_ids": [7]}, headers=headers).status_code, 422)
             self.assertEqual(client.delete("/collection/7").status_code, 401)
             self.assertEqual(client.delete("/collection/7", headers=headers).status_code, 204)
@@ -335,6 +402,9 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(preview["items"][0]["id"], 30)
             self.assertEqual(client.get("/novels?limit=60").json()["total"], 24)
             self.assertEqual(client.get("/catalogue/tags").json()["tags"][0]["count"], 24)
+            shelf_preview = client.get("/catalogue/shelves").json()["shelves"][0]
+            self.assertFalse(shelf_preview["has_more"])
+            self.assertEqual(len(shelf_preview["books"]), 24)
             searched = client.post("/search", json={"query": "story", "top_k": 30}).json()
             self.assertEqual(len(searched["results"]), 24)
             self.assertEqual(searched["total_indexed"], 24)
@@ -348,6 +418,18 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(full["total"], 30)
             self.assertFalse(full["limited"])
             self.assertEqual(client.get("/catalogue/tags", headers=headers).json()["tags"][0]["count"], 30)
+            shelf_page = client.get("/catalogue/shelves?tags=fantasy", headers=headers).json()
+            self.assertFalse(shelf_page["has_more"])
+            first_shelf = shelf_page["shelves"][0]
+            self.assertTrue(first_shelf["has_more"])
+            last = client.get("/catalogue/shelves?shelf=fantasy&page=2&tags=fantasy", headers=headers).json()
+            self.assertEqual([book["id"] for book in last["items"]], [6, 5, 4, 3, 2, 1])
+            self.assertFalse(last["has_more"])
+            fitted = client.get("/catalogue/shelves?shelf_size=7", headers=headers).json()["shelves"][0]
+            self.assertEqual([book["id"] for book in fitted["books"]], list(range(30, 23, -1)))
+            fitted_next = client.get("/catalogue/shelves?shelf=fantasy&page=2&shelf_size=7", headers=headers).json()
+            self.assertEqual([book["id"] for book in fitted_next["items"]], list(range(23, 16, -1)))
+            self.assertEqual(client.get("/catalogue/shelves?page=2", headers=headers).json()["shelves"], [])
             searched = client.post("/search", json={"query": "story", "top_k": 30}, headers=headers).json()
             self.assertEqual(len(searched["results"]), 24)  # default page size
             self.assertEqual(searched["total_indexed"], 30)
@@ -358,7 +440,7 @@ class CoreTests(unittest.TestCase):
                 self.assertEqual([item["novel_id"] for item in
                                   client.get("/profiles/reader").json()["favorites"]], [30])
                 self.assertEqual(len(client.get("/profiles/reader", headers=headers).json()["favorites"]), 2)
-            with patch.object(main, "get_shared_collection", side_effect=lambda *_: {"items": list(public_items)}):
+            with patch.object(main, "get_shared_collection", side_effect=lambda *_: {"user_id": 1, "items": list(public_items)}):
                 self.assertEqual([item["novel_id"] for item in
                                   client.get("/shared-collections/1").json()["items"]], [30])
                 self.assertEqual(len(client.get("/shared-collections/1", headers=headers).json()["items"]), 2)
